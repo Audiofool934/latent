@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 from typing import Protocol
 
 from .archive_copies import ArchiveCopies
+from .formats import RAW_PHOTO_EXTENSIONS
 from .models import DirectoryListing, PipelineResult, RemoteAsset
 from .preview import PreviewPipeline
 from .provider import RangeSource
@@ -152,11 +153,17 @@ class DirectoryImporter:
         limit: int | None = None,
         force_refresh: bool = False,
         retry_failed: bool = False,
+        extensions: set[str] | None = None,
     ) -> DirectoryScanResult:
         started = time.perf_counter()
+        target_extensions = (
+            set(RAW_PHOTO_EXTENSIONS)
+            if extensions is None
+            else {ext.lower().lstrip(".") for ext in extensions}
+        )
         assets = self.catalog.list_directory(
             remote_path,
-            extensions={"arw"},
+            extensions=target_extensions,
             force_refresh=force_refresh,
             limit=limit,
         )
@@ -183,9 +190,20 @@ class DirectoryImporter:
 
 
 class ArchiveTreeScanner:
-    def __init__(self, store: StateStore, catalog: TreeCatalog) -> None:
+    def __init__(
+        self,
+        store: StateStore,
+        catalog: TreeCatalog,
+        *,
+        extensions: set[str] | None = None,
+    ) -> None:
         self.store = store
         self.catalog = catalog
+        self.extensions = (
+            set(RAW_PHOTO_EXTENSIONS)
+            if extensions is None
+            else {ext.lower().lstrip(".") for ext in extensions}
+        )
 
     def start(
         self,
@@ -260,7 +278,7 @@ class ArchiveTreeScanner:
             try:
                 listing = self.catalog.list_directory_contents(
                     job.remote_path,
-                    extensions={"arw"},
+                    extensions=self.extensions,
                     force_refresh=bool(config["force_refresh"]),
                 )
                 included_directories, excluded_count = _filter_directories(

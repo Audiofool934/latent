@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from latent.jpeg_backfill import enqueue_jpeg_plan, plan_jpeg_backfill
+from latent.formats import RAW_PHOTO_EXTENSIONS
+from latent.jpeg_backfill import RAW_EXTENSIONS, enqueue_jpeg_plan, plan_jpeg_backfill
 from latent.models import DirectoryListing, RemoteAsset
 from latent.storage import StateStore
 
@@ -136,3 +137,18 @@ def test_only_matching_content_hashes_collapse_copies(tmp_path):
     plan = plan_jpeg_backfill(catalog, [root], tmp_path / "state")
     assert plan.summary()["candidates"] == 2
     assert plan.summary()["identical_copies"] == 1
+
+
+def test_backfill_raw_extensions_superset_pairs_all_supported_raws_and_extras(tmp_path):
+    assert RAW_PHOTO_EXTENSIONS <= RAW_EXTENSIONS
+    root = "/archive/2026-08-29"
+    names = []
+    for index, ext in enumerate(("cr3", "raf", "dng", "orf", "rw2", "pef", "srw", "rwl"), start=1):
+        names.extend((f"shot_{index}.{ext.upper()}", f"shot_{index}.JPG"))
+    names.append("standalone.JPG")
+    assets = tuple(asset(f"{root}/{n}") for n in names)
+    catalog = Catalog({root: DirectoryListing(root, (), assets)})
+    plan = plan_jpeg_backfill(catalog, [root], tmp_path / "state")
+    assert plan.summary()["raw_pairs"] == 8
+    assert plan.summary()["candidates"] == 1
+    assert next(e for e in plan.entries if e.decision == "candidate").asset.name == "standalone.JPG"

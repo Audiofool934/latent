@@ -5,12 +5,12 @@ The web client continues to provide its existing library and Sequence workflows.
 Use **Locations** in the sidebar or Command-comma to choose filesystem folders.
 Local disks, external drives, and CloudDrive2 mounts use the same folder interface.
 CloudDrive2 is only needed for a cloud mount or the legacy CloudDrive archive adapter.
-ExifTool is needed for ARW embedded previews and writing working-copy XMP metadata.
+ExifTool is needed for RAW embedded previews and writing working-copy XMP metadata.
 
 ## Choose locations
 
 Add an original photo folder, then choose **Scan for photos** to build local previews.
-ARW, JPEG, PNG, and TIFF are indexed; a folder scan does not submit images to an AI provider.
+Camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF are indexed; a folder scan does not submit images to an AI provider.
 New photos need a separate Gemini embedding build before they participate in semantic search.
 The existing library remains available when adding a source, including its ratings and Sequences.
 For the existing CloudDrive archive, use **Connect archive folder** and choose the folder corresponding exactly to the displayed archive root.

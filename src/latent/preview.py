@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,13 +18,16 @@ from typing import Any, Protocol
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .errors import ConfigurationError, PreviewDecodeError, PreviewMetadataNotFound
-from .formats import HEIF_EXTENSIONS, PHOTO_EXTENSIONS
+from .formats import HEIF_EXTENSIONS, JPEG_EXTENSIONS, PHOTO_EXTENSIONS, RAW_PHOTO_EXTENSIONS
 from .models import PipelineResult, PreviewLocation, ProbeResult
 from .provider import RangeSource
 from .storage import CacheManager, StateStore, utc_now
 
 KIB = 1024
 MIB = 1024**2
+_JPEG_SOI = b"\xff\xd8"
+_RAF_MAGIC = b"FUJIFILMCCD-RAW "
+_CR3_PRVW_UUID = bytes.fromhex("eaf42b5e1c984b88b9fbb7dc406e4d16")
 
 
 class PreviewProbe(Protocol):
@@ -38,6 +42,8 @@ class ExifToolProbe:
         "PreviewImageLength",
         "JpgFromRawStart",
         "JpgFromRawLength",
+        "OtherImageStart",
+        "OtherImageLength",
         "ThumbnailOffset",
         "ThumbnailLength",
         "DateTimeOriginal",
@@ -59,17 +65,33 @@ class ExifToolProbe:
         "ExposureTime",
         "FocalLength",
     )
-    CANDIDATES = (
+    BINARY_PREVIEW_TAGS = (
+        "PreviewImage",
+        "JpgFromRaw",
+        "OtherImage",
+        "ThumbnailImage",
+    )
+    PRIMARY_CANDIDATES = (
         ("PreviewImage", "PreviewImageStart", "PreviewImageLength"),
         ("JpgFromRaw", "JpgFromRawStart", "JpgFromRawLength"),
-        ("Thumbnail", "ThumbnailOffset", "ThumbnailLength"),
+        ("OtherImage", "OtherImageStart", "OtherImageLength"),
     )
+    FALLBACK_CANDIDATES = (
+        ("ThumbnailImage", "ThumbnailOffset", "ThumbnailLength"),
+    )
+    CANDIDATES = PRIMARY_CANDIDATES + FALLBACK_CANDIDATES
 
-    def __init__(self, executable: str = "exiftool") -> None:
+    def __init__(
+        self,
+        executable: str = "exiftool",
+        *,
+        maximum_preview_bytes: int | None = None,
+    ) -> None:
         resolved = shutil.which(executable)
         if resolved is None:
-            raise ConfigurationError("ExifTool is required for the Phase 0 ARW probe")
+            raise ConfigurationError("ExifTool is required to probe RAW embedded previews")
         self.executable = resolved
+        self.maximum_preview_bytes = maximum_preview_bytes
 
     def probe(self, data: bytes, suffix: str) -> ProbeResult:
         normalized_suffix = suffix if suffix.startswith(".") else f".{suffix}"
@@ -80,6 +102,7 @@ class ExifToolProbe:
                 temporary = Path(handle.name)
             command = [self.executable, "-j", "-n"]
             command.extend(f"-{tag}" for tag in self.TAGS)
+            command.extend(f"-{tag}" for tag in self.BINARY_PREVIEW_TAGS)
             command.append(str(temporary))
             completed = subprocess.run(
                 command,
@@ -87,28 +110,107 @@ class ExifToolProbe:
                 text=True,
                 check=False,
             )
+            try:
+                payload = json.loads(completed.stdout)
+                metadata = dict(payload[0]) if payload else {}
+            except (json.JSONDecodeError, TypeError, IndexError) as error:
+                raise PreviewMetadataNotFound(
+                    "ExifTool could not read preview metadata from the bounded RAW prefix"
+                ) from error
+            metadata.pop("SourceFile", None)
+            binary_markers = {
+                tag: metadata.pop(tag)
+                for tag in self.BINARY_PREVIEW_TAGS
+                if tag in metadata
+            }
+            location = self._select_preview_location(data, temporary, metadata, binary_markers)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        try:
-            payload = json.loads(completed.stdout)
-            metadata = dict(payload[0]) if payload else {}
-        except (json.JSONDecodeError, TypeError, IndexError) as error:
+        if location is None:
             raise PreviewMetadataNotFound(
-                "ExifTool could not read preview metadata from the bounded RAW prefix"
-            ) from error
-        metadata.pop("SourceFile", None)
-        for tag, offset_key, length_key in self.CANDIDATES:
+                "the bounded RAW prefix does not contain a usable embedded JPEG location"
+            )
+        return ProbeResult(location=location, metadata=metadata)
+
+    def _select_preview_location(
+        self,
+        data: bytes,
+        temporary: Path,
+        metadata: Mapping[str, Any],
+        binary_markers: Mapping[str, Any],
+    ) -> PreviewLocation | None:
+        primary = self._collect_candidates(
+            data, temporary, metadata, binary_markers, self.PRIMARY_CANDIDATES
+        )
+        if not any(location.tag == "PreviewImage" for _, location in primary):
+            header_preview = _container_preview_location(data)
+            if header_preview is not None:
+                primary.append((0, header_preview))
+        pool = primary
+        if not pool:
+            pool = self._collect_candidates(
+                data,
+                temporary,
+                metadata,
+                binary_markers,
+                self.FALLBACK_CANDIDATES,
+                priority_offset=len(self.PRIMARY_CANDIDATES),
+            )
+        if not pool:
+            return None
+        if self.maximum_preview_bytes is not None:
+            within_limit = [
+                candidate
+                for candidate in pool
+                if candidate[1].length <= self.maximum_preview_bytes
+            ]
+            if within_limit:
+                pool = within_limit
+        # Pick the largest valid JPEG preview, breaking ties by CANDIDATES precedence
+        # (PreviewImage > JpgFromRaw > OtherImage > ThumbnailImage).
+        _, chosen = max(pool, key=lambda item: (item[1].length, -item[0]))
+        return chosen
+
+    def _collect_candidates(
+        self,
+        data: bytes,
+        temporary: Path,
+        metadata: Mapping[str, Any],
+        binary_markers: Mapping[str, Any],
+        specs: tuple[tuple[str, str, str], ...],
+        *,
+        priority_offset: int = 0,
+    ) -> list[tuple[int, PreviewLocation]]:
+        found: list[tuple[int, PreviewLocation]] = []
+        for index, (tag, offset_key, length_key) in enumerate(specs):
+            priority = priority_offset + index
             offset = _positive_int(metadata.get(offset_key), allow_zero=True)
             length = _positive_int(metadata.get(length_key), allow_zero=False)
             if offset is not None and length is not None:
-                return ProbeResult(
-                    location=PreviewLocation(tag=tag, offset=offset, length=length),
-                    metadata=metadata,
-                )
-        raise PreviewMetadataNotFound(
-            "the bounded RAW prefix does not contain a usable embedded JPEG location"
+                if _looks_like_jpeg_at(data, offset):
+                    found.append((priority, PreviewLocation(tag=tag, offset=offset, length=length)))
+                continue
+            if tag in binary_markers:
+                extracted = self._extract_binary_location(temporary, tag, data)
+                if extracted is not None:
+                    found.append((priority, extracted))
+        return found
+
+    def _extract_binary_location(
+        self, temporary: Path, tag: str, data: bytes
+    ) -> PreviewLocation | None:
+        completed = subprocess.run(
+            [self.executable, "-b", f"-{tag}", str(temporary)],
+            capture_output=True,
+            check=False,
         )
+        if completed.returncode != 0 or not completed.stdout.startswith(_JPEG_SOI):
+            return None
+        offset = data.find(completed.stdout)
+        if offset < 0:
+            return None
+        return PreviewLocation(tag=tag, offset=offset, length=len(completed.stdout))
 
 
 @dataclass(frozen=True)
@@ -186,7 +288,7 @@ class PreviewPipeline:
         asset = source.asset
         if asset.extension not in PHOTO_EXTENSIONS:
             raise ConfigurationError(
-                "Preview indexing supports ARW, JPEG, HEIF, PNG and TIFF files"
+                "Preview indexing supports camera RAW, JPEG, HEIF, PNG and TIFF files"
             )
         asset_id = self.store.upsert_asset(asset)
         if not force:
@@ -221,14 +323,14 @@ class PreviewPipeline:
                 return result
 
         display_ready = False
-        if asset.extension in {"jpg", "jpeg"} and hasattr(source, "read_preview"):
+        if asset.extension in JPEG_EXTENSIONS and hasattr(source, "read_preview"):
             metadata = self._read_jpeg_metadata(source)
             embedded = source.read_preview(min(self.maximum_preview_bytes, 4 * MIB))
             probe_result = ProbeResult(
                 PreviewLocation("ProviderPreview", 0, len(embedded)), metadata
             )
             display_ready = True
-        elif asset.extension == "arw":
+        elif asset.extension in RAW_PHOTO_EXTENSIONS:
             prefix, probe_result = self._read_probe_prefix(source)
         elif asset.extension in HEIF_EXTENSIONS:
             if asset.size_bytes > 128 * MIB:
@@ -251,10 +353,15 @@ class PreviewPipeline:
                 metadata = _image_metadata(original)
             probe_result = ProbeResult(PreviewLocation("OriginalImage", 0, len(prefix)), metadata)
         location = probe_result.location
-        if asset.extension == "arw" and location.length > self.maximum_preview_bytes:
-            raise PreviewMetadataNotFound(
-                "embedded preview exceeds the configured bounded-download limit"
-            )
+        if asset.extension in RAW_PHOTO_EXTENSIONS:
+            if location.length > self.maximum_preview_bytes:
+                raise PreviewMetadataNotFound(
+                    "embedded preview exceeds the configured bounded-download limit"
+                )
+            if location.offset + location.length > asset.size_bytes:
+                raise PreviewMetadataNotFound(
+                    "embedded preview range extends beyond the RAW file size"
+                )
         if not display_ready:
             embedded = self._read_preview(source, prefix, location)
         # Provider thumbnails already have their display orientation applied.
@@ -341,7 +448,7 @@ class PreviewPipeline:
 
     def _read_probe_prefix(self, source: RangeSource) -> tuple[bytes, ProbeResult]:
         if self.probe is None:
-            self.probe = ExifToolProbe()
+            self.probe = ExifToolProbe(maximum_preview_bytes=self.maximum_preview_bytes)
         asset_size = source.asset.size_bytes
         maximum = min(asset_size, self.maximum_prefix_bytes)
         target = min(asset_size, self.initial_prefix_bytes)
@@ -447,6 +554,59 @@ def _apply_orientation(image: Image.Image, orientation: int) -> Image.Image:
     }
     operation = operations.get(orientation)
     return image.transpose(operation) if operation is not None else image
+
+
+def _looks_like_jpeg_at(data: bytes, offset: int) -> bool:
+    if offset < 0:
+        return False
+    if offset + len(_JPEG_SOI) <= len(data):
+        return data[offset : offset + len(_JPEG_SOI)] == _JPEG_SOI
+    return True
+
+
+def _container_preview_location(data: bytes) -> PreviewLocation | None:
+    """Locate embedded JPEG ranges in non-TIFF RAW headers when truncated in a bounded prefix."""
+    if len(data) >= 92 and data[:16] == _RAF_MAGIC:
+        offset, length = struct.unpack(">II", data[84:92])
+        if offset > 0 and length > 0 and _looks_like_jpeg_at(data, offset):
+            return PreviewLocation(tag="PreviewImage", offset=offset, length=length)
+        return None
+    if len(data) >= 16 and data[4:8] == b"ftyp" and b"crx " in data[8 : min(len(data), 32)]:
+        return _cr3_preview_location(data)
+    return None
+
+
+def _cr3_preview_location(data: bytes) -> PreviewLocation | None:
+    pos = 0
+    total = len(data)
+    while pos + 8 <= total:
+        box_size, box_type = struct.unpack(">I4s", data[pos : pos + 8])
+        header_size = 8
+        if box_size == 1:
+            if pos + 16 > total:
+                break
+            box_size = struct.unpack(">Q", data[pos + 8 : pos + 16])[0]
+            header_size = 16
+        elif box_size != 0 and box_size < header_size:
+            break
+        if box_type == b"uuid":
+            uuid_start = pos + header_size
+            sub_pos = uuid_start + 16 + 8
+            if (
+                sub_pos + 24 <= total
+                and data[uuid_start : uuid_start + 16] == _CR3_PRVW_UUID
+                and data[sub_pos + 4 : sub_pos + 8] == b"PRVW"
+            ):
+                jpeg_length = struct.unpack(">I", data[sub_pos + 20 : sub_pos + 24])[0]
+                jpeg_offset = sub_pos + 24
+                if jpeg_length > 0 and _looks_like_jpeg_at(data, jpeg_offset):
+                    return PreviewLocation(
+                        tag="PreviewImage", offset=jpeg_offset, length=jpeg_length
+                    )
+        if box_size == 0:
+            break
+        pos += box_size
+    return None
 
 
 def _positive_int(value: object, *, allow_zero: bool) -> int | None:

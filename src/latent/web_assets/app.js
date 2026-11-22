@@ -1,5 +1,7 @@
 "use strict";
 
+const RAW_EXTENSION_PATTERN = /\.(?:arw|cr2|cr3|nef|nrw|raf|dng|orf|rw2|pef|srw)$/i;
+
 const elements = {
   activeSequenceSelect: document.querySelector("#activeSequenceSelect"),
   addCuratorSeedButton: document.querySelector("#addCuratorSeedButton"),
@@ -509,7 +511,7 @@ function appendCards(startIndex) {
     caption.className = "card-caption";
     const name = document.createElement("span");
     name.className = "card-name";
-    name.textContent = asset.name.replace(/\.ARW$/i, "");
+    name.textContent = asset.name.replace(RAW_EXTENSION_PATTERN, "");
     const time = document.createElement("span");
     time.className = "card-time";
     if (state.mode === "date") {
@@ -1057,7 +1059,7 @@ async function findSimilar() {
   }
   prepareResults("similar", "");
   elements.librarySearch.value = "";
-  elements.dateBreadcrumb.textContent = `SIMILAR / ${source.name.replace(/\.ARW$/i, "")}`;
+  elements.dateBreadcrumb.textContent = `SIMILAR / ${source.name.replace(RAW_EXTENSION_PATTERN, "")}`;
   elements.dateTitle.textContent = "Visual Neighbors";
   elements.resultModeLabel.textContent = "Gemini visual similarity";
   const url = new URL(window.location.href);

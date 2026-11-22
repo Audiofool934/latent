@@ -824,7 +824,10 @@ class ImportManager:
         return next(
             (
                 i
-                for i in sorted(candidates, key=lambda i: i["extension"] != "arw")
+                for i in sorted(
+                    candidates,
+                    key=lambda i: i["extension"] not in RAW_PHOTO_EXTENSIONS,
+                )
                 if PurePosixPath(i["relative"]).stem.casefold() == stem.casefold()
             ),
             None,

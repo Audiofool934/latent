@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from latent.cli import build_parser
+from latent.formats import RAW_PHOTO_EXTENSIONS
 from latent.jobs import (
     ArchiveTreeScanner,
     DirectoryImporter,
@@ -20,8 +22,16 @@ from latent.storage import CacheManager, StateStore
 
 
 class FakeCatalog:
-    def __init__(self, assets: list[RemoteAsset]) -> None:
+    def __init__(
+        self,
+        assets: list[RemoteAsset],
+        *,
+        expected_extensions: set[str] | None = None,
+    ) -> None:
         self.assets = assets
+        self.expected_extensions = (
+            RAW_PHOTO_EXTENSIONS if expected_extensions is None else expected_extensions
+        )
 
     def list_directory(
         self,
@@ -32,7 +42,7 @@ class FakeCatalog:
         limit: int | None = None,
     ) -> list[RemoteAsset]:
         assert remote_path == "/archive/2026-01-01"
-        assert extensions == {"arw"}
+        assert extensions == self.expected_extensions
         assert force_refresh is False
         return self.assets[:limit]
 
@@ -43,9 +53,13 @@ class FakeTreeCatalog:
         listings: dict[str, DirectoryListing],
         *,
         fail_once: set[str] | None = None,
+        expected_extensions: set[str] | None = None,
     ) -> None:
         self.listings = listings
         self.fail_once = set() if fail_once is None else set(fail_once)
+        self.expected_extensions = (
+            RAW_PHOTO_EXTENSIONS if expected_extensions is None else expected_extensions
+        )
         self.calls: list[str] = []
 
     def list_directory_contents(
@@ -55,7 +69,7 @@ class FakeTreeCatalog:
         extensions: set[str] | None = None,
         force_refresh: bool = False,
     ) -> DirectoryListing:
-        assert extensions == {"arw"}
+        assert extensions == self.expected_extensions
         assert force_refresh is False
         self.calls.append(remote_path)
         if remote_path in self.fail_once:
@@ -71,7 +85,7 @@ class StaticProbe:
 
     def probe(self, data: bytes, suffix: str) -> ProbeResult:
         assert data
-        assert suffix == ".arw"
+        assert suffix.lstrip(".") in RAW_PHOTO_EXTENSIONS
         return ProbeResult(
             location=PreviewLocation("PreviewImage", self.offset, self.length),
             metadata={"DateTimeOriginal": "2026:01:01 12:00:00", "Orientation": 1},
@@ -351,3 +365,48 @@ def test_preview_worker_stops_after_consecutive_failures(tmp_path: Path) -> None
             "succeeded": 0,
             "failed": 2,
         }
+
+
+def test_directory_and_tree_scans_cover_multiple_raw_formats_and_explicit_extensions(
+    tmp_path: Path,
+) -> None:
+    root = "/archive"
+    assets = [
+        remote_asset(f"{root}/2026-01-01/IMG_0001.CR3", "cr3"),
+        remote_asset(f"{root}/2026-01-01/DSC_0002.NEF", "nef"),
+        remote_asset(f"{root}/2026-01-01/DSCF0003.RAF", "raf"),
+        remote_asset(f"{root}/2026-01-01/P1000004.RW2", "rw2"),
+        remote_asset(f"{root}/2026-01-01/L1000005.DNG", "dng"),
+        remote_asset(f"{root}/2026-01-01/P1010006.ORF", "orf"),
+    ]
+    dir_catalog = FakeCatalog(assets, expected_extensions=RAW_PHOTO_EXTENSIONS)
+    filtered_catalog = FakeCatalog(assets[:2], expected_extensions={"cr3", "nef"})
+    tree_catalog = FakeTreeCatalog(
+        {
+            root: DirectoryListing(root, (f"{root}/2026-01-01",), ()),
+            f"{root}/2026-01-01": DirectoryListing(f"{root}/2026-01-01", (), tuple(assets)),
+        },
+        expected_extensions={"cr3", "raf"},
+    )
+    with StateStore(tmp_path) as store:
+        scan = DirectoryImporter(store, dir_catalog).scan("/archive/2026-01-01")
+        assert (scan.discovered, scan.enqueued) == (6, 6)
+        filtered = DirectoryImporter(store, filtered_catalog).scan(
+            "/archive/2026-01-01", extensions={"CR3", ".nef"}
+        )
+        assert (filtered.discovered, filtered.enqueued, filtered.unchanged) == (2, 0, 2)
+        tree = ArchiveTreeScanner(store, tree_catalog, extensions={"cr3", "raf"}).start(
+            root, max_directories=10
+        )
+        assert tree.status["status"] == "completed"
+        assert tree.discovered_assets == 6
+
+    parser = build_parser()
+    parsed = parser.parse_args(
+        ["scan", "--path", "/archive", "--extension", "CR3", "--extension", ".nef"]
+    )
+    assert parsed.extension == ["cr3", "nef"]
+    parsed_tree = parser.parse_args(["scan-tree", "--path", "/archive", "--extension", "raf"])
+    assert parsed_tree.extension == ["raf"]
+    with pytest.raises(SystemExit):
+        parser.parse_args(["scan", "--path", "/archive", "--extension", "bmp"])

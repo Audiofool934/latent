@@ -41,6 +41,7 @@ from .embeddings import (
     load_embedding_assets,
 )
 from .errors import ConfigurationError, EmbeddingServiceError, LatentError
+from .formats import RAW_PHOTO_EXTENSIONS
 from .gemini import (
     GEMINI_STORE_NAME,
     KEYCHAIN_SERVICE,
@@ -86,9 +87,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     spike = subparsers.add_parser(
         "spike",
-        help="fetch and index one remote ARW through bounded byte ranges",
+        help="fetch and index one remote photo through bounded byte ranges",
     )
-    spike.add_argument("--path", required=True, help="CloudDrive API path to one ARW")
+    spike.add_argument("--path", required=True, help="CloudDrive API path to one photo")
     spike.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     spike.add_argument("--endpoint", default=DEFAULT_CLOUDDRIVE_ENDPOINT)
     spike.add_argument("--plist", type=Path, default=DEFAULT_CLOUDDRIVE_PLIST)
@@ -105,12 +106,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = subparsers.add_parser(
         "scan",
-        help="catalog ARWs in one remote directory and enqueue preview jobs",
+        help="catalog RAW photos in one remote directory and enqueue preview jobs",
     )
     scan.add_argument("--path", required=True, help="CloudDrive API path to one directory")
     scan.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     scan.add_argument("--endpoint", default=DEFAULT_CLOUDDRIVE_ENDPOINT)
     scan.add_argument("--plist", type=Path, default=DEFAULT_CLOUDDRIVE_PLIST)
+    scan.add_argument(
+        "--extension",
+        action="append",
+        type=_raw_extension,
+        help="limit scan to specific RAW extensions (defaults to all supported RAW formats)",
+    )
     scan.add_argument("--limit", type=_positive_int)
     scan.add_argument("--force-refresh", action="store_true")
     scan.add_argument("--retry-failed", action="store_true")
@@ -152,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tree_scan = subparsers.add_parser(
         "scan-tree",
-        help="incrementally scan an archive directory tree and enqueue ARW previews",
+        help="incrementally scan an archive directory tree and enqueue RAW previews",
     )
     tree_source = tree_scan.add_mutually_exclusive_group(required=True)
     tree_source.add_argument("--path", help="CloudDrive API path to an archive root")
@@ -160,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
     tree_scan.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     tree_scan.add_argument("--endpoint", default=DEFAULT_CLOUDDRIVE_ENDPOINT)
     tree_scan.add_argument("--plist", type=Path, default=DEFAULT_CLOUDDRIVE_PLIST)
+    tree_scan.add_argument(
+        "--extension",
+        action="append",
+        type=_raw_extension,
+        help="limit scan to specific RAW extensions (defaults to all supported RAW formats)",
+    )
     tree_scan.add_argument("--max-directories", type=_positive_int, default=25)
     tree_scan.add_argument("--force-refresh", action="store_true")
     tree_scan.add_argument(
@@ -437,7 +450,7 @@ def _run_spike(args: argparse.Namespace) -> int:
         "preview": _gib(args.preview_budget_gib),
         "temporary": _gib(args.temporary_budget_gib),
     }
-    probe = ExifToolProbe()
+    probe = ExifToolProbe(maximum_preview_bytes=args.maximum_preview_mib * MIB)
     with StateStore(args.state_dir) as store:
         cache = CacheManager(store, budgets)
         pipeline = PreviewPipeline(
@@ -499,6 +512,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             limit=args.limit,
             force_refresh=args.force_refresh,
             retry_failed=args.retry_failed,
+            extensions=set(args.extension) if args.extension else None,
         )
         queue = store.preview_job_counts()
     payload = result.as_dict() | {"preview_jobs": queue}
@@ -507,7 +521,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     else:
         print(f"Remote directory: {result.remote_path}")
         print(
-            f"ARWs: {result.discovered} discovered, {result.enqueued} enqueued, "
+            f"RAWs: {result.discovered} discovered, {result.enqueued} enqueued, "
             f"{result.unchanged} unchanged"
         )
         print(f"Queue: {queue}")
@@ -582,7 +596,11 @@ def _run_tree_scan(args: argparse.Namespace) -> int:
     catalog = CloudDriveCatalog(endpoint=args.endpoint, plist_path=args.plist)
     try:
         with StateStore(args.state_dir) as store:
-            scanner = ArchiveTreeScanner(store, catalog)
+            scanner = ArchiveTreeScanner(
+                store,
+                catalog,
+                extensions=set(args.extension) if args.extension else None,
+            )
             if args.scan_id is not None:
                 result = scanner.resume(
                     args.scan_id,
@@ -610,7 +628,7 @@ def _run_tree_scan(args: argparse.Namespace) -> int:
         print(f"Remote root: {result.remote_root}")
         print(
             f"This run: {result.processed_directories} directories, "
-            f"{result.discovered_assets} ARWs discovered, "
+            f"{result.discovered_assets} RAWs discovered, "
             f"{result.enqueued_assets} enqueued"
         )
         print(
@@ -662,7 +680,7 @@ def _run_worker(args: argparse.Namespace) -> int:
         pipeline = PreviewPipeline(
             store,
             cache,
-            ExifToolProbe(),
+            ExifToolProbe(maximum_preview_bytes=args.maximum_preview_mib * MIB),
             initial_prefix_bytes=args.initial_prefix_kib * 1024,
             maximum_prefix_bytes=args.maximum_prefix_mib * MIB,
             maximum_preview_bytes=args.maximum_preview_mib * MIB,
@@ -1323,6 +1341,16 @@ def _print_index_summary(name: str, summary: object) -> None:
     if "validation" in summary:
         line += f", validation {summary['validation']}"
     print(line)
+
+
+def _raw_extension(value: str) -> str:
+    normalized = value.strip().lower().lstrip(".")
+    if normalized not in RAW_PHOTO_EXTENSIONS:
+        supported = ", ".join(sorted(RAW_PHOTO_EXTENSIONS))
+        raise argparse.ArgumentTypeError(
+            f"unsupported RAW extension {value!r}; choose from: {supported}"
+        )
+    return normalized
 
 
 def _embedding_batch_size(value: str) -> int:

@@ -9,26 +9,17 @@ from collections import Counter, deque
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
+from .formats import JPEG_EXTENSIONS, RAW_PHOTO_EXTENSIONS
 from .jobs import TreeCatalog
 from .models import RemoteAsset
 from .storage import StateStore
 
-JPEG_EXTENSIONS = {"jpg", "jpeg"}
-RAW_EXTENSIONS = {
-    "arw",
+# Conservative superset of camera RAW formats so paired JPEGs beside less common RAWs are not
+# imported as standalone photos during backfill.
+RAW_EXTENSIONS = RAW_PHOTO_EXTENSIONS | {
     "sr2",
     "srf",
-    "cr2",
-    "cr3",
     "crw",
-    "nef",
-    "nrw",
-    "orf",
-    "rw2",
-    "raf",
-    "dng",
-    "pef",
-    "srw",
     "3fr",
     "fff",
     "iiq",

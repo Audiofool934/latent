@@ -33,7 +33,7 @@ Originals stay where they are: on a local disk, an external drive, or a mounted 
   Ordered selections in nested folders, with drag and drop.
   Sequences can be exported as folders of symbolic links to the originals.
 - **Imports.**
-  Add camera cards or folders and build previews for ARW, JPEG, HEIF/HIF, PNG, and TIFF.
+  Add camera cards or folders and build previews for camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF.
   Copy originals into an archive folder with verified checksums.
 - **Editing handoff.**
   Prepare a batch for DxO PhotoLab and save finished photos next to their originals.
@@ -211,7 +211,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" scripts/test-macos.sh
 
 - Latent is not packaged or notarized, and the app depends on the checkout's Python environment.
 - Cloud archives are supported through CloudDrive2 only.
-- Most testing used Sony ARW files.
+- Most real-world archive testing used Sony ARW files; other supported RAW formats rely on ExifTool embedded JPEG preview extraction.
 - Adding words to a reference image search is not available with on-device search yet.
 
 ## License

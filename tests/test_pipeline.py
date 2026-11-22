@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import struct
+import subprocess
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from latent.errors import ConfigurationError, PreviewDecodeError
+from latent.errors import ConfigurationError, PreviewDecodeError, PreviewMetadataNotFound
+from latent.formats import PHOTO_EXTENSIONS, RAW_PHOTO_EXTENSIONS
 from latent.models import PreviewLocation, ProbeResult, RemoteAsset
-from latent.preview import PreviewPipeline
+from latent.preview import ExifToolProbe, PreviewPipeline
 from latent.provider import MemoryRangeSource
 from latent.storage import CacheManager, StateStore
 
@@ -415,3 +419,302 @@ def test_changed_remote_fingerprint_invalidates_cached_file(tmp_path: Path) -> N
         assert cache.get(asset_id, "preview", changed.fingerprint) is None
         assert not entry.path.exists()
         assert store.cache_total("preview") == 0
+
+
+@pytest.mark.parametrize("extension", sorted(RAW_PHOTO_EXTENSIONS))
+def test_all_raw_extensions_use_bounded_embedded_preview_and_orientation(
+    tmp_path: Path, extension: str
+) -> None:
+    assert extension in PHOTO_EXTENSIONS
+    jpeg = make_jpeg((1600, 1000))
+    offset = 400
+    body = bytes(offset) + jpeg + bytes(4096)
+    seen_suffixes: list[str] = []
+
+    class RecordingProbe:
+        def probe(self, data: bytes, suffix: str) -> ProbeResult:
+            seen_suffixes.append(suffix)
+            return ProbeResult(
+                location=PreviewLocation("JpgFromRaw", offset, len(jpeg)),
+                metadata={
+                    "DateTimeOriginal": "2026:08:29 16:05:00",
+                    "Model": f"Camera-{extension.upper()}",
+                    "Orientation": 6,
+                },
+            )
+
+    class CloudRAWSource(MemoryRangeSource):
+        def read_preview(self, maximum_bytes: int) -> bytes:
+            raise AssertionError("RAW files must use bounded byte ranges, never read_preview")
+
+    source = CloudRAWSource(make_asset(f"IMG_0001.{extension.upper()}", body), body)
+    with StateStore(tmp_path) as store:
+        pipeline = PreviewPipeline(
+            store,
+            CacheManager(store, {"preview": 10**7, "contact": 10**7, "temporary": 0}),
+            RecordingProbe(),
+            initial_prefix_bytes=256,
+            maximum_prefix_bytes=1024,
+        )
+        result = pipeline.run(source)
+        assert seen_suffixes == [f".{extension}"]
+        assert result.range_requests == 2
+        assert result.bytes_transferred == 256 + len(jpeg)
+        assert result.bytes_transferred < len(body)
+        assert result.preview_tag == "JpgFromRaw"
+        # Orientation 6 rotates the 1600x1000 embedded JPEG into 1000x1600 portrait.
+        assert (result.preview_width, result.preview_height) == (1000, 1600)
+        assert (result.contact_width, result.contact_height) == (320, 512)
+
+
+@pytest.mark.parametrize("extension", ["cr3", "nef", "raf", "dng", "orf", "rw2"])
+def test_raw_preview_errors_fail_cleanly(tmp_path: Path, extension: str) -> None:
+    bad_body = b"\x00" * 2048
+
+    class CorruptLocationProbe:
+        def probe(self, data: bytes, suffix: str) -> ProbeResult:
+            return ProbeResult(
+                location=PreviewLocation("PreviewImage", 128, 512),
+                metadata={"Orientation": 1},
+            )
+
+    class OversizedLocationProbe:
+        def probe(self, data: bytes, suffix: str) -> ProbeResult:
+            return ProbeResult(
+                location=PreviewLocation("JpgFromRaw", 128, 4096),
+                metadata={"Orientation": 1},
+            )
+
+    class OutOfBoundsLocationProbe:
+        def probe(self, data: bytes, suffix: str) -> ProbeResult:
+            return ProbeResult(
+                location=PreviewLocation("PreviewImage", 1800, 512),
+                metadata={"Orientation": 1},
+            )
+
+    asset = make_asset(f"BAD.{extension.upper()}", bad_body)
+    with StateStore(tmp_path) as store:
+        cache = CacheManager(store, {"preview": 10**7, "contact": 10**7, "temporary": 0})
+        with pytest.raises(PreviewDecodeError):
+            PreviewPipeline(
+                store, cache, CorruptLocationProbe(), initial_prefix_bytes=256,
+                maximum_prefix_bytes=512,
+            ).run(MemoryRangeSource(asset, bad_body))
+        with pytest.raises(PreviewMetadataNotFound, match="bounded-download limit"):
+            PreviewPipeline(
+                store, cache, OversizedLocationProbe(), initial_prefix_bytes=256,
+                maximum_prefix_bytes=512, maximum_preview_bytes=1024,
+            ).run(MemoryRangeSource(asset, bad_body))
+        with pytest.raises(PreviewMetadataNotFound, match="beyond the RAW file size"):
+            PreviewPipeline(
+                store, cache, OutOfBoundsLocationProbe(), initial_prefix_bytes=256,
+                maximum_prefix_bytes=512,
+            ).run(MemoryRangeSource(asset, bad_body))
+
+
+def _fake_exiftool_probe(monkeypatch, payload: dict, *, maximum_preview_bytes: int | None = None):
+    monkeypatch.setattr("latent.preview.shutil.which", lambda _: "/usr/bin/exiftool")
+
+    def fake_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps([payload]), stderr="")
+
+    monkeypatch.setattr("latent.preview.subprocess.run", fake_run)
+    return ExifToolProbe(maximum_preview_bytes=maximum_preview_bytes)
+
+
+def test_exiftool_probe_prefers_largest_valid_jpeg_preview_and_preserves_arw_precedence(
+    monkeypatch,
+) -> None:
+    prefix = bytearray(4096)
+    prefix[100:102] = b"\xff\xd8"  # PreviewImage
+    prefix[500:502] = b"\xff\xd8"  # JpgFromRaw
+    prefix[900:902] = b"\xff\xd8"  # OtherImage
+    prefix[2000:2004] = b"II*\x00"  # Non-JPEG OtherImage
+    prefix[3000:3002] = b"\xff\xd8"  # ThumbnailImage
+
+    # Nikon NEF: JpgFromRaw is larger than PreviewImage -> pick JpgFromRaw.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "SourceFile": "/tmp/sample.nef",
+            "PreviewImageStart": 100,
+            "PreviewImageLength": 200,
+            "JpgFromRawStart": 500,
+            "JpgFromRawLength": 1_500_000,
+            "ThumbnailOffset": 3000,
+            "ThumbnailLength": 12_000,
+            "Model": "NIKON Z 8",
+        },
+    )
+    result = probe.probe(bytes(prefix), ".nef")
+    assert result.location == PreviewLocation("JpgFromRaw", 500, 1_500_000)
+
+    # Larger valid JPEG OtherImage beats smaller PreviewImage.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "PreviewImageStart": 100,
+            "PreviewImageLength": 80_000,
+            "OtherImageStart": 900,
+            "OtherImageLength": 2_000_000,
+        },
+    )
+    result = probe.probe(bytes(prefix), ".dng")
+    assert result.location == PreviewLocation("OtherImage", 900, 2_000_000)
+
+    # Non-JPEG OtherImage inside the prefix is rejected; valid PreviewImage is chosen instead.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "PreviewImageStart": 100,
+            "PreviewImageLength": 80_000,
+            "OtherImageStart": 2000,
+            "OtherImageLength": 3_000_000,
+        },
+    )
+    result = probe.probe(bytes(prefix), ".dng")
+    assert result.location == PreviewLocation("PreviewImage", 100, 80_000)
+
+    # Tie-breaking preserves PreviewImage precedence (e.g. Sony ARW).
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "PreviewImageStart": 100,
+            "PreviewImageLength": 500_000,
+            "JpgFromRawStart": 500,
+            "JpgFromRawLength": 500_000,
+            "ThumbnailOffset": 3000,
+            "ThumbnailLength": 10_000,
+        },
+    )
+    result = probe.probe(bytes(prefix), ".arw")
+    assert result.location == PreviewLocation("PreviewImage", 100, 500_000)
+
+    # Bounded preview limit avoids an oversized JpgFromRaw when PreviewImage fits.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "PreviewImageStart": 100,
+            "PreviewImageLength": 500_000,
+            "JpgFromRawStart": 500,
+            "JpgFromRawLength": 20_000_000,
+        },
+        maximum_preview_bytes=16 * 1024 * 1024,
+    )
+    result = probe.probe(bytes(prefix), ".nef")
+    assert result.location == PreviewLocation("PreviewImage", 100, 500_000)
+
+    # ThumbnailImage is used only when no primary preview tag is valid.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "ThumbnailOffset": 3000,
+            "ThumbnailLength": 12_000,
+        },
+    )
+    result = probe.probe(bytes(prefix), ".pef")
+    assert result.location == PreviewLocation("ThumbnailImage", 3000, 12_000)
+
+    # Missing or non-JPEG preview tags raise PreviewMetadataNotFound.
+    probe = _fake_exiftool_probe(
+        monkeypatch,
+        {
+            "OtherImageStart": 2000,
+            "OtherImageLength": 400,
+            "Model": "NoPreviewCamera",
+        },
+    )
+    with pytest.raises(PreviewMetadataNotFound):
+        probe.probe(bytes(prefix), ".dng")
+
+
+def test_exiftool_probe_extracts_binary_only_preview_tags_and_strips_placeholders(
+    monkeypatch,
+) -> None:
+    embedded = make_jpeg((320, 200), "#226688")
+    prefix = b"IIU\x00" + b"\x00" * 508 + embedded + b"\x00" * 256
+    monkeypatch.setattr("latent.preview.shutil.which", lambda _: "/usr/bin/exiftool")
+
+    def fake_run(command, **kwargs):
+        if "-j" in command:
+            payload = [
+                {
+                    "SourceFile": "/tmp/sample.rw2",
+                    "JpgFromRaw": f"(Binary data {len(embedded)} bytes, use -b option to extract)",
+                    "ThumbnailImage": "(Binary data 500 bytes, use -b option to extract)",
+                    "Model": "DC-S5M2",
+                }
+            ]
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+        if "-b" in command and "-JpgFromRaw" in command:
+            return subprocess.CompletedProcess(command, 0, stdout=embedded, stderr=b"")
+        raise AssertionError(f"unexpected exiftool invocation: {command}")
+
+    monkeypatch.setattr("latent.preview.subprocess.run", fake_run)
+    result = ExifToolProbe().probe(prefix, ".rw2")
+    assert result.location == PreviewLocation("JpgFromRaw", 512, len(embedded))
+    assert result.metadata == {"Model": "DC-S5M2"}
+
+
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="ExifTool not installed")
+def test_real_exiftool_probe_handles_fujifilm_raf_and_canon_cr3_bounded_prefixes(
+    tmp_path: Path,
+) -> None:
+    buf = io.BytesIO()
+    exif = Image.Exif()
+    exif[271] = "FUJIFILM"
+    exif[272] = "X-T5"
+    exif[274] = 6
+    exif[34665] = {36867: "2026:08:29 16:05:00"}
+    Image.new("RGB", (640, 400), "#335577").save(buf, format="JPEG", exif=exif, quality=92)
+    raf_jpeg = buf.getvalue()
+    raf_offset = 160
+    raf_header = (
+        b"FUJIFILMCCD-RAW "
+        + b"0201"
+        + b"FF123456"
+        + b"X-T5".ljust(32, b"\x00")
+        + b"0100"
+        + b"\x00" * 20
+        + struct.pack(">IIIIII", raf_offset, len(raf_jpeg), 0, 0, 0, 0)
+    ).ljust(raf_offset, b"\x00")
+    raf_body = raf_header + raf_jpeg + b"\x00" * 8192
+
+    def box(tag: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(payload), tag) + payload
+
+    cr3_jpeg = make_jpeg((640, 400), "#775533")
+    prvw_uuid = bytes.fromhex("eaf42b5e1c984b88b9fbb7dc406e4d16")
+    prvw_inner = struct.pack(">IHHHHI", 0, 1, 640, 400, 0, len(cr3_jpeg)) + cr3_jpeg
+    prvw_box = box(b"uuid", prvw_uuid + b"\x00" * 8 + box(b"PRVW", prvw_inner))
+    ftyp = box(b"ftyp", b"crx \x00\x00\x00\x01crx isom")
+    cr3_body = ftyp + prvw_box + b"\x00" * 8192
+
+    with StateStore(tmp_path) as store:
+        pipeline = PreviewPipeline(
+            store,
+            CacheManager(store, {"preview": 10**7, "contact": 10**7, "temporary": 0}),
+            ExifToolProbe(),
+            # Force initial prefix smaller than the embedded JPEG so bounded range fetch is tested.
+            initial_prefix_bytes=1024,
+            maximum_prefix_bytes=2048,
+        )
+        raf_source = MemoryRangeSource(make_asset("DSCF0001.RAF", raf_body), raf_body)
+        raf_result = pipeline.run(raf_source)
+        assert raf_result.preview_tag == "PreviewImage"
+        assert raf_result.preview_offset == raf_offset
+        assert raf_result.embedded_preview_bytes == len(raf_jpeg)
+        assert raf_result.bytes_transferred < len(raf_body)
+        # RAF embedded JPEG has EXIF Orientation=6, transposed once to 400x640.
+        assert (raf_result.preview_width, raf_result.preview_height) == (400, 640)
+        row = store.connection.execute(
+            "SELECT camera_model, capture_at FROM assets WHERE name='DSCF0001.RAF'"
+        ).fetchone()
+        assert (row["camera_model"], row["capture_at"]) == ("X-T5", "2026:08:29 16:05:00")
+
+        cr3_source = MemoryRangeSource(make_asset("IMG_0001.CR3", cr3_body), cr3_body)
+        cr3_result = pipeline.run(cr3_source)
+        assert cr3_result.preview_tag == "PreviewImage"
+        assert cr3_result.embedded_preview_bytes == len(cr3_jpeg)
+        assert cr3_result.bytes_transferred < len(cr3_body)
+        assert (cr3_result.preview_width, cr3_result.preview_height) == (640, 400)

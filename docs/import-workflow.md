@@ -24,14 +24,14 @@ Choose **Remove** for a failed or stopped scan, then add the folders again.
 
 ### Previews
 
-ARW, JPEG, HEIF/HIF, PNG and TIFF receive local previews; DOP and XMP files are kept with their originals for archiving.
+Camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF and SRW), JPEG, HEIF/HIF, PNG and TIFF receive local previews; DOP and XMP files are kept with their originals for archiving.
 HEIF decoding uses macOS ImageIO through `sips`, and ExifTool preserves capture metadata.
 Matching local previews, including previews built by the former Locations scanner, are reused and counted in the batch.
 Selecting the same unchanged folders reopens their existing preview batch; new or changed files create a new inventory while reusing matching previews.
 The legacy scan API delegates to the same import worker, which scans the folder and then builds its previews, so its work appears and can be paused in Imports.
 
-A JPEG beside an ARW with the same filename stem, such as `DSC00001.JPG` and `DSC00001.ARW`, is the camera's JPEG of that shot.
-The ARW shows the shot in the library with its embedded preview, and the JPEG gets no separate photo or preview.
+A JPEG beside a supported RAW with the same filename stem, such as `DSC00001.JPG` and `DSC00001.ARW` or `IMG_0001.JPG` and `IMG_0001.CR3`, is the camera's JPEG of that shot.
+The RAW shows the shot in the library with its embedded preview, and the JPEG gets no separate photo or preview.
 The batch counts these pairs, and the JPEG is still archived with its RAW.
 Sony video thumbnails such as `C0423T01.JPG` and DxO exports such as `DSC00605_DxO.jpg` or `DSC00605_DxO_1.tif` are derived files.
 They get no photo or preview, but they are archived.
@@ -39,7 +39,7 @@ A DxO export is archived beside the RAW it came from; one without its RAW in the
 Other JPEGs stay separate photos, including photos in time-lapse folders.
 
 Folders on a CloudDrive mount are read through CloudDrive's API, not through the mount.
-An ARW reads only its header and embedded preview, in exact byte ranges.
+A camera RAW reads only its header and embedded preview, in exact byte ranges.
 A JPEG reads its EXIF header (64 KiB, expanding to at most 512 KiB) and CloudDrive's display-ready preview (at most 4 MiB).
 If CloudDrive offers no preview, that photo fails with an explicit message and can be retried; it never falls back to downloading the original.
 HEIF, PNG and TIFF files are still read in full.

@@ -4,8 +4,20 @@ import re
 
 HEIF_EXTENSIONS = {"hif", "heic", "heif"}
 JPEG_EXTENSIONS = {"jpg", "jpeg"}
-# Latent previews only these RAW formats, so only they can represent a paired camera JPEG.
-RAW_PHOTO_EXTENSIONS = {"arw"}
+# Camera RAW formats whose embedded JPEG previews Latent extracts through ExifTool.
+RAW_PHOTO_EXTENSIONS = {
+    "arw",
+    "cr2",
+    "cr3",
+    "nef",
+    "nrw",
+    "raf",
+    "dng",
+    "orf",
+    "rw2",
+    "pef",
+    "srw",
+}
 PHOTO_EXTENSIONS = RAW_PHOTO_EXTENSIONS | JPEG_EXTENSIONS | {"png", "tif", "tiff"} | HEIF_EXTENSIONS
 SIDECAR_EXTENSIONS = {"dop", "xmp"}
 # Images derived from an original are archived but never shown as photos: Sony video
