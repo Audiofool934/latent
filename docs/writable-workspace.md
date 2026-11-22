@@ -78,6 +78,33 @@ uv run latent workspace-import --input ./latent-workspace.json --json
 这些命令只读写本地 workspace 与用户明确指定的 export 文件。
 它们不创建 CloudDrive client，不读取 RAW，不写入 aDrive，输出中的 `archive_modified` 始终为 false。
 
+## Full-workspace backup and restore
+
+`workspace-export` 与 `workspace-import` 继续专注于 `workspace.sqlite` 内的 Sequence、文件夹与标注的非覆盖式 JSON 合并；完整 workspace 备份与恢复使用单独的归档命令，覆盖 `workspace_dir` 下的全部持久用户数据：
+
+- SQLite 数据库（通过 `sqlite3.Connection.backup()` 一致性快照并执行 `PRAGMA integrity_check`）：`workspace.sqlite`、`timelapse.sqlite`、`imports.sqlite`、`search-history.sqlite`
+- 持久 JSON 元数据：`locations.json`、`editing/**/*.json`、`trash/*.json`、`embedding-runs/**/*.json`
+
+备份严格排除运行时与临时文件（`.service.lock`、`-wal` / `-shm` / `-journal` sidecar、`.tmp`、`*.partial`、隐藏文件与符号链接），也不会拉取 workspace 之外的任何文件或密钥。
+
+归档格式为版本化的 `.tar.gz`（`latent-workspace-backup-v1`，schema version `1`），内含 `backup-manifest.json`（记录 `format`、`schema_version`、`created_at`、`latent_version` 及每个文件的 `path`、`kind`、`size_bytes`、`sha256`）以及 `files/<relative-path>`。归档文件采用同目录临时文件、`0600` 权限、`flush` + `fsync` 与原子 `os.replace` 写入。
+
+验证与恢复命令为：
+
+```bash
+uv run latent workspace-backup --output ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-backup-verify --input ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-restore --input ./latent-workspace-backup.tar.gz --json
+```
+
+恢复约束：
+
+- `workspace-backup-verify` 仅在临时目录中校验归档结构、路径安全（拒绝绝对路径、`..` 穿越、符号链接、硬链接、设备节点、重复或缺失/多余成员）、SHA-256 与每个 SQLite 数据库的 `PRAGMA integrity_check`，不修改任何 workspace。
+- `workspace-restore` 会先获取 `workspace_service_lease`，拒绝向正在运行的 Latent 服务对应的 workspace 恢复。
+- 恢复会在修改目标目录前完成全量归档验证；如果目标 workspace 已包含任何持久文件，默认拒绝覆盖，需显式传入 `--force`。
+- 恢复时先将校验通过的文件以 `0600` 权限落盘并 `fsync` 到目标文件系统，清除旧的 SQLite `-wal` / `-shm` / `-journal` sidecar，再原子替换目标文件，并保留 `.service.lock` 不变。
+- 所有备份、校验与恢复命令都不会触碰照片档案，`archive_modified` 始终为 false。
+
 ## HTTP and interface evidence
 
 Loopback 服务已经提供 Sequence list、detail、create、update、add items、reorder、remove item 和 delete API。
@@ -108,5 +135,5 @@ Curator seed 通过同一稳定档案引用批量加入。
 
 ## Remaining decisions
 
-JSON export/import 已可通过 CLI 使用，但尚未放进网页设置界面。
+JSON export/import 与全量 workspace backup/restore 已可通过 CLI 使用，但尚未放进网页或原生设置界面。
 自动备份频率、目标位置、跨设备同步和面向 DxO 或网页作品的衍生导出仍需单独设计。

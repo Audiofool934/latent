@@ -149,7 +149,25 @@ Run `uv run latent --help` for every command and option.
 | `local-encoder`, `search-backend` | Set up on-device search and switch engines |
 | `gemini-key` | Save, check, or remove the Gemini API key in the login Keychain |
 | `timelapse-audit`, `scan-jpeg` | Find interval-shooting candidates and plan missing JPEG additions |
-| `workspace-export`, `workspace-import` | Back up and merge ratings, captions, and Sequences |
+| `workspace-export`, `workspace-import` | Export and merge ratings, captions, and Sequences as JSON |
+| `workspace-backup`, `workspace-backup-verify`, `workspace-restore` | Create, verify, and restore full-workspace `.tar.gz` backups |
+
+### Workspace backup
+
+`workspace-backup` creates an atomic, SHA-256-verified `.tar.gz` archive (`latent-workspace-backup-v1`) covering every durable store in `~/Library/Application Support/Latent/workspace/`:
+
+- SQLite databases (`workspace.sqlite`, `timelapse.sqlite`, `imports.sqlite`, `search-history.sqlite`), snapshotted via SQLite's online backup API and checked with `PRAGMA integrity_check`
+- Durable metadata files (`locations.json`, `editing/**/*.json`, `trash/*.json`, `embedding-runs/**/*.json`)
+
+Runtime locks (`.service.lock`), SQLite WAL/SHM/journal sidecars, temp files, symlinks, and anything outside the workspace (including API keys) are excluded.
+
+```bash
+uv run latent workspace-backup --output ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-backup-verify --input ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-restore --input ./latent-workspace-backup.tar.gz --json
+```
+
+`workspace-restore` refuses to run while a Latent service holds the workspace lock, verifies the archive and every SQLite database in a temporary staging directory before touching the workspace, and requires `--force` to overwrite an existing non-empty workspace. `workspace-export` and `workspace-import` remain available for non-destructive JSON merges of Sequences, folders, and annotations.
 
 ## How it works
 

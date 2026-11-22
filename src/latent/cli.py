@@ -68,6 +68,11 @@ from .workspace import (
     load_workspace_export,
     write_workspace_export,
 )
+from .workspace_backup import (
+    backup_workspace,
+    restore_workspace_backup,
+    verify_workspace_backup,
+)
 
 DEFAULT_STATE_DIR = Path.home() / "Library/Application Support/Latent/phase0"
 
@@ -371,6 +376,45 @@ def build_parser() -> argparse.ArgumentParser:
     workspace_import.add_argument("--input", type=Path, required=True)
     workspace_import.add_argument("--json", action="store_true")
     workspace_import.set_defaults(handler=_run_workspace_import)
+
+    workspace_backup = subparsers.add_parser(
+        "workspace-backup",
+        help="create a verified, atomic full-workspace backup archive",
+    )
+    workspace_backup.add_argument(
+        "--workspace-dir",
+        type=Path,
+        default=DEFAULT_WORKSPACE_DIR,
+    )
+    workspace_backup.add_argument("--output", type=Path, required=True)
+    workspace_backup.add_argument("--json", action="store_true")
+    workspace_backup.set_defaults(handler=_run_workspace_backup)
+
+    workspace_backup_verify = subparsers.add_parser(
+        "workspace-backup-verify",
+        help="verify a workspace backup archive without modifying any workspace",
+    )
+    workspace_backup_verify.add_argument("--input", type=Path, required=True)
+    workspace_backup_verify.add_argument("--json", action="store_true")
+    workspace_backup_verify.set_defaults(handler=_run_workspace_backup_verify)
+
+    workspace_restore = subparsers.add_parser(
+        "workspace-restore",
+        help="verify and restore a full-workspace backup archive",
+    )
+    workspace_restore.add_argument(
+        "--workspace-dir",
+        type=Path,
+        default=DEFAULT_WORKSPACE_DIR,
+    )
+    workspace_restore.add_argument("--input", type=Path, required=True)
+    workspace_restore.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite existing durable files in the target workspace",
+    )
+    workspace_restore.add_argument("--json", action="store_true")
+    workspace_restore.set_defaults(handler=_run_workspace_restore)
     return parser
 
 
@@ -901,6 +945,62 @@ def _run_workspace_import(args: argparse.Namespace) -> int:
             f"{outcome.conflicts} conflicts skipped"
         )
         print("Conflicts overwritten: 0; archive modified: no")
+    return 0
+
+
+def _run_workspace_backup(args: argparse.Namespace) -> int:
+    try:
+        result = backup_workspace(args.workspace_dir, args.output)
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"workspace backup failed: {error}") from error
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print(f"Workspace backup: {result['output']}")
+        print(
+            f"Files: {result['file_count']} ({_format_bytes(int(result['total_bytes']))}); "
+            f"archive: {_format_bytes(int(result['archive_size_bytes']))}"
+        )
+        components = ", ".join(result["components"]) if result["components"] else "none"
+        print(f"Components: {components}; archive modified: no")
+    return 0
+
+
+def _run_workspace_backup_verify(args: argparse.Namespace) -> int:
+    try:
+        result = verify_workspace_backup(args.input)
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"workspace backup verification failed: {error}") from error
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print(f"Workspace backup verified: {result['archive']}")
+        print(
+            f"Files: {result['file_count']} ({_format_bytes(int(result['total_bytes']))}); "
+            f"SQLite databases checked: {len(result['databases_checked'])}"
+        )
+        print("Integrity: ok; archive modified: no")
+    return 0
+
+
+def _run_workspace_restore(args: argparse.Namespace) -> int:
+    try:
+        result = restore_workspace_backup(
+            args.input,
+            args.workspace_dir,
+            force=args.force,
+        )
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"workspace restore failed: {error}") from error
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print(f"Workspace restored: {result['workspace_dir']}")
+        print(
+            f"Restored files: {result['file_count']} "
+            f"({_format_bytes(int(result['total_bytes']))})"
+        )
+        print("Archive modified: no")
     return 0
 
 
