@@ -21,9 +21,9 @@ open var/native/Latent.app
 ```
 
 The build script creates a local application at `var/native/Latent.app`.
-It signs with the first valid Apple Development identity in the keychain, so macOS privacy permissions, such as access to CloudDrive's data, survive rebuilds.
-Without one, or if that signing fails, it falls back to an ad hoc signature, which changes on every build; macOS then denies those permissions until they are reset and granted again.
-This is a development build, not a notarized distribution release.
+It signs with the first valid Developer ID Application identity in the keychain matching `LATENT_SIGNING_TEAM` (defaulting to the owner's team, or falling back to the first valid Developer ID Application identity), so macOS privacy permissions, such as access to CloudDrive's data, survive rebuilds.
+Without one, or if that signing fails, it warns and falls back to an ad hoc signature, which changes on every build; macOS then denies those permissions until they are reset and granted again.
+This is a local build, not a notarized distribution release.
 The app icon uses `assets/brand/Latent-Mark-v1.svg`, packaged at standard and Retina sizes in `macos/Resources/Latent.icns`.
 The export places the original artwork on an inset white tile with continuous rounded corners, transparent margins, and a subtle shadow so its Dock footprint matches other macOS apps.
 The app refreshes its Dock image from the bundled icon at launch to avoid stale artwork after local rebuilds.
@@ -169,7 +169,6 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - **Move to** browses destinations one level at a time and excludes a folder's own descendants.
 - **Remove folder** promotes its subfolders and sequences to the parent after confirmation, preserving all sequence items.
 - The **Add to sequence** menu follows the same folder hierarchy, and new-sequence drafts retain their chosen destination.
-- Movement in this release uses **Move to**; drag and drop is not enabled.
 - New sequence captures every selected photo in displayed order when the sheet opens and retains that selection across dismissal, changes in gallery selection, and partial-save retries.
 - Smart Sequences save structured filters in any Sequence folder and update their matching photos when ratings or flags change.
 - Cmd-Backspace or Photo actions > Move selected photos to Trash opens a confirmation before moving originals to Latent Trash; the sidebar Trash button provides Restore.
@@ -427,3 +426,17 @@ Native UI checks created `Projects / Travel / 2026 / Mountain study`, renamed Tr
 Model tests cover 1,100 nested folders, sibling ordering, explicit JSON null when moving to the root, per-library expansion persistence, stale-library draft rejection, and ordered additions split into requests of at most 100 photos.
 Backend tests additionally cover concurrent moves, cycle rejection, folder removal preserving item order, schema 3 migration, and non-recursive import/export at 1,100 levels.
 The sidebar caps visual indentation to retain readable labels and shows a depth indicator beyond that point; the stored hierarchy and manager navigation have no fixed depth limit.
+
+## Release credentials on the Mac mini
+
+The Mac mini uses the Keychain profile `mac-mini-notary` for all products in the same developer team.
+`APPLE_NOTARY_PROFILE=mac-mini-notary` is set in the machine's shell configuration.
+The profile holds the existing app-specific password; no password belongs in this repository.
+Check authentication without uploading an artifact:
+
+```sh
+xcrun notarytool history --keychain-profile "${APPLE_NOTARY_PROFILE:-mac-mini-notary}"
+```
+
+This credential check does not turn the local development build into a notarized distribution.
+Standalone packaging, Developer ID signing, artifact submission, stapling, and distribution verification remain separate release work.

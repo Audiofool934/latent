@@ -453,3 +453,75 @@ def test_xmp_rating_caption_transfer_preserves_original_and_existing_metadata(tm
         assert not original.with_suffix(".xmp_original").exists()
     finally:
         manager.close()
+
+
+def test_post_editing_validates_expected_data_id(tmp_path):
+    from email.message import Message
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from latent.storage import CacheManager, StateStore
+    from latent.web_server import LibraryRequestHandler
+
+    cloud = FakeCloud()
+    source = cloud.source("/archive/DSC001.ARW")
+    state_dir = tmp_path / "state"
+    workspace_dir = tmp_path / "workspace"
+    with StateStore(state_dir) as store:
+        asset_id = store.upsert_asset(source.asset)
+        cache = CacheManager(store, {"contact": 10**6, "preview": 10**6, "temporary": 0})
+        cache.put(
+            asset_id=asset_id,
+            variant="contact",
+            fingerprint=source.asset.fingerprint,
+            data=b"jpeg-bytes",
+            width=480,
+            height=320,
+        )
+
+    manager = EditingManager(workspace_dir, cloud=cloud)
+    server = SimpleNamespace(
+        workspace_writes_enabled=True,
+        service_info={"data_id": "library-a"},
+        trash=SimpleNamespace(busy=False),
+        state_dir=state_dir,
+        workspace_dir=workspace_dir,
+        editing=manager,
+    )
+
+    def post_editing(payload: dict) -> tuple[int, dict]:
+        raw = json.dumps(payload).encode("utf-8")
+        handler = object.__new__(LibraryRequestHandler)
+        handler.server = server
+        handler.command = "POST"
+        handler.path = "/api/editing"
+        handler.request_version = "HTTP/1.1"
+        handler.requestline = "POST /api/editing HTTP/1.1"
+        headers = Message()
+        headers["Host"] = "127.0.0.1:8766"
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(raw))
+        handler.headers = headers
+        handler.rfile = BytesIO(raw)
+        handler.wfile = BytesIO()
+        handler.do_POST()
+        response = handler.wfile.getvalue()
+        head, body = response.split(b"\r\n\r\n", 1)
+        status = int(head.split(b" ", 2)[1])
+        return status, json.loads(body)
+
+    try:
+        for wrong in ("library-b", None):
+            status, body = post_editing({"asset_ids": [asset_id], "expected_data_id": wrong})
+            assert status == 400
+            assert "another library" in body["message"]
+            assert manager.batches() == []
+
+        status, body = post_editing({"asset_ids": [asset_id], "expected_data_id": "library-a"})
+        assert status == 201
+        assert body["batch"]["items"][0]["asset_id"] == asset_id
+        join_worker(manager.worker)
+        assert manager.get(body["batch"]["id"])["status"] == "ready"
+        assert len(manager.batches()) == 1
+    finally:
+        manager.close()

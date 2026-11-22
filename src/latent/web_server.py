@@ -718,10 +718,15 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"batch": batch})
             elif method == "POST" and parsed.path == "/api/editing":
+                payload = self._read_json_body()
+                _validate_json_keys(
+                    payload,
+                    allowed={"asset_ids", "expected_data_id"},
+                    required={"asset_ids"},
+                )
+                self._validate_workspace_identity(payload)
                 if self.server.trash.busy:
                     raise ValueError("Wait for the photo move to finish before editing")
-                payload = self._read_json_body()
-                _validate_json_keys(payload, allowed={"asset_ids"}, required={"asset_ids"})
                 self._send_json(
                     {"batch": self.server.editing.create(self._editing_records(payload))},
                     status=HTTPStatus.CREATED,

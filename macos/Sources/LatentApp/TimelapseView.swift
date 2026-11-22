@@ -131,13 +131,14 @@ struct TimelapseView: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(24).frame(width: 760, height: 670)
+        .preferredColorScheme(.dark)
         .task(id: model.service.isConnected) { if model.service.isConnected { await model.loadTimelapses() } }
     }
 
     private func groupRow(_ group: TimelapseGroup) -> some View {
         HStack(alignment: .top, spacing: 14) {
             if let cover = group.cover, let url = try? model.client.mediaURL(cover.contactUrl) {
-                AsyncImage(url: url) { image in image.resizable().scaledToFit() } placeholder: {
+                PipelineImageView(url: url, maximumPixelSize: 256, contentMode: .fit) {
                     Rectangle().fill(.white.opacity(0.04))
                 }.frame(width: 112, height: 78)
             } else {

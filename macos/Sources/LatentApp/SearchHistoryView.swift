@@ -63,7 +63,7 @@ private struct SearchHistoryRow: View {
                 HStack(alignment: .center, spacing: 10) {
                     Group {
                         if entry.kind == "image" {
-                            AsyncImage(url: imageURL) { image in image.resizable().scaledToFill() } placeholder: {
+                            PipelineImageView(url: imageURL, maximumPixelSize: 256, contentMode: .fill) {
                                 Image(systemName: "photo").foregroundStyle(.secondary)
                             }
                         } else {

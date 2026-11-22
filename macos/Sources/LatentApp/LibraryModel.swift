@@ -794,14 +794,27 @@ final class LibraryModel {
 
     func beginEditing() {
         let ids = selectedPhotos.map(\.id)
-        guard service.isConnected, !ids.isEmpty, !editingBusy else { return }
+        guard service.isConnected, !ids.isEmpty, !editingBusy,
+              let dataID = service.identity?.dataId else { return }
+        guard libraryDataID == nil || libraryDataID == dataID else {
+            errorMessage = "These photos belong to another library. Reconnect there before editing."
+            return
+        }
+        guard editingDataID == nil || editingDataID == dataID else {
+            editingErrorMessage = "These editing batches belong to another library. Reconnect there before continuing."
+            errorMessage = editingErrorMessage
+            return
+        }
         editingBusy = true
+        editingRevision += 1
+        let revision = editingRevision
         Task {
             defer { editingBusy = false }
             do {
                 try requireServiceConnection()
-                let batch = try await client.beginEditing(ids: ids)
-                editingDataID = service.identity?.dataId
+                let batch = try await client.beginEditing(ids: ids, expectedDataID: dataID)
+                guard service.isConnected, service.identity?.dataId == dataID, editingRevision == revision else { return }
+                editingDataID = dataID
                 batches.insert(batch, at: 0)
                 openingBatchID = batch.id
                 showingEditing = true
@@ -1022,6 +1035,7 @@ final class LibraryModel {
               service.isConnected, !isLoading else { return false }
         switch source {
         case .library, .starred, .timelapse, .importBatch: return true
+        case .sequence where activeSequence?.smartFilters != nil: return true
         default: return false
         }
     }

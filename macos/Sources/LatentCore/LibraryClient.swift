@@ -375,8 +375,10 @@ public final class LibraryClient: Sendable {
         return response.batch
     }
 
-    public func beginEditing(ids: [Int]) async throws -> EditingBatch {
-        let response: EditingResponse = try await send("api/editing", method: "POST", body: ["asset_ids": ids])
+    public func beginEditing(ids: [Int], expectedDataID: String? = nil) async throws -> EditingBatch {
+        struct Body: Encodable, Sendable { let asset_ids: [Int]; let expected_data_id: String? }
+        let response: EditingResponse = try await send("api/editing", method: "POST",
+            body: Body(asset_ids: ids, expected_data_id: expectedDataID))
         return response.batch
     }
 

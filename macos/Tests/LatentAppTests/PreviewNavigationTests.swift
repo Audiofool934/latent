@@ -53,6 +53,15 @@ private struct PreviewFixture: Sendable {
         } else if path == "/api/sequences/finite" {
             body = ["sequence": ["id": "finite", "name": "Finite results", "note": "", "item_count": 500,
                                   "items": [1, 2].map { ["id": "item-\($0)", "name": "Fixture", "asset": photo($0)] }]]
+        } else if path == "/api/sequences/finite-with-cursor" {
+            body = ["sequence": ["id": "finite-with-cursor", "name": "Ordinary sequence", "note": "", "item_count": 500,
+                                  "next_offset": 2,
+                                  "items": [1, 2].map { ["id": "item-\($0)", "name": "Fixture", "asset": photo($0)] }]]
+        } else if path == "/api/sequences/smart" {
+            body = ["sequence": ["id": "smart", "name": "Five-star smart", "note": "", "item_count": 251,
+                                  "smart_filters": ["rating_min": 5],
+                                  "next_offset": 250,
+                                  "items": firstPageIDs.map { ["id": "smart-\($0)", "name": "SYNTHETIC_\($0).ARW", "asset": photo($0)] }]]
         } else if path == "/api/annotations" {
             var updated = photo(1)
             updated["rating"] = 0
@@ -314,5 +323,46 @@ struct PreviewNavigationTests {
         PreviewProtocol.release()
         try await waitUntil { !model.isPreviewPaging }
         #expect(model.previewPhoto?.id == 251 && model.selectedID == 251)
+    }
+
+    @Test func smartSequencePreviewPagesAcross250PhotosWithItsFilters() async throws {
+        let model = try await makeModel()
+        defer { cleanup(model) }
+        model.navigate(to: .sequence(id: "smart"))
+        try await waitUntil { !model.isLoading }
+        try #require(model.photos.count == 250 && model.nextOffset == 250)
+        try #require(model.activeSequence?.smartFilters?.ratingMin == 5)
+        model.selectedID = 250
+        model.previewSelection()
+        PreviewProtocol.fixture.withLock { $0.requests = [] }
+
+        let preview = PhotoPreview(model: model)
+        #expect(preview.canMove(by: 1))
+        #expect(preview.canMove(by: -1))
+        preview.move(by: 1)
+        try await waitUntil { model.previewPhoto?.id == 251 }
+
+        #expect(model.selectedID == 251 && model.photos.count == 251)
+        #expect(!PhotoPreview(model: model).canMove(by: 1))
+        let pageRequests = PreviewProtocol.fixture.withLock { $0.requests.filter { $0.hasPrefix("/api/assets?") } }
+        #expect(pageRequests.count == 1)
+        #expect(pageRequests.first?.contains("offset=250") == true)
+        #expect(pageRequests.first?.contains("rating_min=5") == true)
+    }
+
+    @Test func ordinarySequencePreviewNeverPagesEvenIfCursorIsPresent() async throws {
+        let model = try await makeModel()
+        defer { cleanup(model) }
+        model.navigate(to: .sequence(id: "finite-with-cursor"))
+        try await waitUntil { !model.isLoading }
+        try #require(model.photos.count == 2 && model.activeSequence?.smartFilters == nil)
+        model.selectedID = 2
+        model.previewSelection()
+        PreviewProtocol.fixture.withLock { $0.requests = [] }
+
+        #expect(!model.canMovePreview(by: 1))
+        model.movePreview(by: 1)
+        #expect(model.previewPhoto?.id == 2 && !model.isPreviewPaging)
+        #expect(PreviewProtocol.fixture.withLock { $0.requests.isEmpty })
     }
 }
