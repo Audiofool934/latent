@@ -416,9 +416,9 @@ Pre-change catalog and workspace backups are kept under `var/backups/navigation-
 
 ## Remaining scope
 
-The app does not yet bundle a Python runtime, replace the backend in Swift, implement a RAW processing engine, or expose every existing web Curator/motif workflow.
+The app does not yet bundle a Python runtime, replace the backend in Swift, or implement a RAW processing engine.
 Explicit ownership of a supplied Python runtime is supported as described above.
-Those workflows remain available through the existing web interface and CLI where already implemented.
+Grounded Curator notes (for any selected photo) and global Visual motifs are available directly in the native client alongside the existing web interface and CLI.
 Future performance claims about continuous scrolling should use frame pacing and Instruments on the target machine, including memory pressure and cold-cache conditions.
 
 The October 4 folder verification used an isolated synthetic workspace.
