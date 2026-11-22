@@ -71,6 +71,8 @@ struct LatentApp: App {
                 Button("Locations…") { model.showingLocations = true }
                     .keyboardShortcut(",", modifiers: .command)
                 Button("Time-lapse organizer…") { model.showingTimelapses = true }
+                Button("Visual motifs…") { model.openMotifs() }
+                    .disabled(!model.service.isConnected)
                 Divider()
                 Button("Refresh Library") { model.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
@@ -84,9 +86,11 @@ struct LatentApp: App {
                     .disabled(model.selectedPhoto == nil)
                 Button(model.showingPhotoInfo ? "Hide Photo Info" : "Show Photo Info") { model.showingPhotoInfo.toggle() }
                     .keyboardShortcut("i", modifiers: .command)
-                    .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing)
+                    .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing || model.showingCurator || model.showingMotifs)
                 Button("Find Similar Photos") { model.findSimilar() }
                     .disabled(model.selectedPhoto == nil)
+                Button("Curator notes…") { model.openCurator() }
+                    .disabled(model.selectedPhoto == nil || !model.service.isConnected)
             }
         }
     }

@@ -64,7 +64,8 @@ struct LibraryView: View {
                     .background(PhotoInfoPanel(model: model,
                         requested: model.showingPhotoInfo && model.selectedPhoto != nil
                             && !model.showingEditing && !model.showingLocations && !model.showingTrash && !model.showingImports
-                            && !model.showingTimelapses && model.sequenceEditor == nil && model.folderEditor == nil,
+                            && !model.showingTimelapses && !model.showingCurator && !model.showingMotifs
+                            && model.sequenceEditor == nil && model.folderEditor == nil,
                         resetRequest: model.photoInfoPositionReset))
                     GeometryReader { geometry in
                         PhotoReviewBar(model: model, caption: $captionDraft, compact: geometry.size.width < 950)
@@ -121,6 +122,12 @@ struct LibraryView: View {
         }) { LocationsView(model: model) }
         .sheet(isPresented: $model.showingImports) { ImportsView(model: model) }
         .sheet(isPresented: $model.showingTimelapses) { TimelapseView(model: model) }
+        .sheet(isPresented: $model.showingCurator, onDismiss: {
+            model.flushPendingSheetAfterDismiss()
+        }) { PhotoCuratorView(model: model) }
+        .sheet(isPresented: $model.showingMotifs, onDismiss: {
+            model.flushPendingSheetAfterDismiss()
+        }) { CuratorMotifsView(model: model) }
         .onChange(of: model.selectedDate, initial: true) { _, date in
             if let date {
                 expandedYears.insert(String(date.prefix(4)))
@@ -155,6 +162,9 @@ struct LibraryView: View {
                     }
                     sidebarButton("Starred", symbol: "star", selected: model.source == .starred && !model.showingSequences) {
                         model.navigate(to: .starred)
+                    }
+                    sidebarButton("Visual motifs", symbol: "square.grid.3x3", selected: false) {
+                        model.openMotifs()
                     }
                     sidebarButton("Editing", symbol: "slider.horizontal.3", selected: false, access: .retainedEditing) {
                         model.showingEditing = true

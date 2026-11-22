@@ -87,6 +87,8 @@ struct PhotoReviewBar: View {
                     Button("Remove from sequence", role: .destructive) { model.removeSelectedFromSequence() }
                     Divider()
                 }
+                Button("Curator notes…") { model.openCurator() }
+                    .disabled(!single || !model.service.isConnected)
                 Button("Copy source path") {
                     guard let photo else { return }
                     NSPasteboard.general.clearContents()

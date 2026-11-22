@@ -213,6 +213,22 @@ public final class LibraryClient: Sendable {
         ] + filters.queryItems)
     }
 
+    public func curatorReport(for assetID: Int, limit: Int = 12) async throws -> CuratorReportResponse {
+        let clampedLimit = min(40, max(1, limit))
+        return try await get("api/assets/\(assetID)/curator", query: [
+            URLQueryItem(name: "limit", value: String(clampedLimit)),
+        ])
+    }
+
+    public func curatorMotifs(clusters: Int = 12, limit: Int = 8) async throws -> MotifClustersResponse {
+        let clampedClusters = min(50, max(1, clusters))
+        let clampedLimit = min(24, max(1, limit))
+        return try await get("api/curator/motifs", query: [
+            URLQueryItem(name: "clusters", value: String(clampedClusters)),
+            URLQueryItem(name: "limit", value: String(clampedLimit)),
+        ])
+    }
+
     public func search(image: SearchReference, query: String, order: PhotoSearchOrder, filters: PhotoFilters = .init()) async throws -> SearchResults {
         struct Body: Encodable, Sendable {
             let image_base64: String; let query: String; let order: String; let limit: Int

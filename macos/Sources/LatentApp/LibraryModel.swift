@@ -70,6 +70,24 @@ final class LibraryModel {
     var expandedPhotoTotal: Int?
     var timelapseReturnSource: GallerySource = .library(date: nil)
     var timelapseReturnFilters = PhotoFilters()
+    var showingCurator = false
+    var curatorPhoto: Photo?
+    var curatorReport: CuratorReportResponse?
+    var curatorLoading = false
+    var curatorError: String?
+    @ObservationIgnored var curatorDataID: String?
+    @ObservationIgnored var curatorGeneration = 0
+    @ObservationIgnored var curatorTask: Task<Void, Never>?
+    var showingMotifs = false
+    var motifClusterCount = 12
+    var motifClusters: MotifClustersResponse?
+    var motifsLoading = false
+    var motifsError: String?
+    @ObservationIgnored var motifsDataID: String?
+    @ObservationIgnored var motifsGeneration = 0
+    @ObservationIgnored var motifsTask: Task<Void, Never>?
+    @ObservationIgnored var pendingSequenceEditorAfterSheet: SequenceDraft?
+    @ObservationIgnored var pendingCuratorAfterMotifs: Photo?
     var locations: LibraryLocations?
     var locationsBusy = false
     var locationsError: String?
@@ -236,6 +254,8 @@ final class LibraryModel {
             if let startingDataID {
                 collapseTimelapses = preferences.bool(forKey: "collapseTimelapses.\(startingDataID)")
                 if timelapseDataID != startingDataID { timelapseGroups = []; timelapseDataID = nil }
+                if curatorDataID != startingDataID { curatorReport = nil; curatorDataID = nil }
+                if motifsDataID != startingDataID { motifClusters = nil; motifsDataID = nil }
             }
             if sequenceRevision == startingSequences { applySequenceLibrary(sequenceResult, dataID: startingDataID) }
             // Loading sidebar metadata must not replace a choice made while it was pending.
@@ -652,6 +672,14 @@ final class LibraryModel {
         guard !service.isConnected else { return }
         timelapseGeneration += 1
         timelapseBusy = false
+        curatorGeneration += 1
+        curatorTask?.cancel()
+        curatorTask = nil
+        curatorLoading = false
+        motifsGeneration += 1
+        motifsTask?.cancel()
+        motifsTask = nil
+        motifsLoading = false
         cancelPreviewNavigation()
         annotationQueue.connectionLost()
         editingRevision += 1
@@ -1140,14 +1168,16 @@ final class LibraryModel {
         sequenceDraft(editing: editing, addingPhotos: adding.map { [$0] } ?? [])
     }
 
-    func sequenceDraft(editing: PhotoSequence? = nil, addingPhotos: [Photo], folderID: String? = nil) -> SequenceDraft {
+    func sequenceDraft(editing: PhotoSequence? = nil, addingPhotos: [Photo], folderID: String? = nil,
+                       sourceDataID: String? = nil) -> SequenceDraft {
         let identities = addingPhotos.map { "\($0.provider ?? ""):\($0.remotePath)" }
         let key = editing.map { "sequence:\($0.id)" }
             ?? ((identities.isEmpty ? "new" : "photos:" + identities.joined(separator: "\n")) + (folderID.map { "\nfolder:\($0)" } ?? ""))
         if let draft = sequenceDrafts[key] { return draft }
         // Retained source objects belong to the library that supplied the view,
         // even if a new connection is ready before its metadata has loaded.
-        let dataID = editing != nil || !addingPhotos.isEmpty || folderID != nil ? libraryDataID : service.identity?.dataId ?? libraryDataID
+        let dataID = sourceDataID
+            ?? (editing != nil || !addingPhotos.isEmpty || folderID != nil ? libraryDataID : service.identity?.dataId ?? libraryDataID)
         let draft = SequenceDraft(key: key, endpoint: client.baseURL,
             dataID: dataID, editing: editing, adding: addingPhotos, folderID: folderID)
         sequenceDrafts[key] = draft
@@ -1189,6 +1219,8 @@ final class LibraryModel {
     func reconnectSheets() async {
         await start()
         if service.isConnected, showingEditing { await refreshEditing() }
+        if service.isConnected, showingMotifs { await loadMotifs() }
+        if service.isConnected, showingCurator, let photo = curatorPhoto { await loadCuratorReport(for: photo) }
     }
 
     // Retained for non-sheet callers; the same draft makes partial-save retries safe.
