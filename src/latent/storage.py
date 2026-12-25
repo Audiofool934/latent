@@ -24,10 +24,13 @@ from .models import (
 )
 
 GIB = 1024**3
+CACHE_VARIANTS = ("contact", "preview", "temporary")
 DEFAULT_CACHE_BUDGETS = {
     "contact": 3 * GIB,
     "preview": 4 * GIB,
     "temporary": 1 * GIB,
+    # Full originals open in the develop view; about 100 files from a 61 MP camera.
+    "originals": 8 * GIB,
 }
 
 
@@ -46,7 +49,7 @@ def load_cache_budgets(state_dir: Path) -> dict[str, int]:
         or any(type(value) is not int or value < 0 for value in overrides.values())
     ):
         raise ConfigurationError(
-            f"Invalid cache budgets in {path}: use contact, preview or temporary "
+            f"Invalid cache budgets in {path}: use contact, preview, temporary or originals "
             "with non-negative integer byte limits"
         )
     return {**DEFAULT_CACHE_BUDGETS, **overrides}
@@ -1107,7 +1110,7 @@ class StateStore:
                 ).fetchone()[0],
                 "bytes": self.cache_total(variant),
             }
-            for variant in DEFAULT_CACHE_BUDGETS
+            for variant in CACHE_VARIANTS
         }
         integrity = self.connection.execute("PRAGMA integrity_check").fetchone()[0]
         return {
@@ -1188,7 +1191,7 @@ class CacheManager:
         width: int,
         height: int,
     ) -> tuple[CacheEntry, tuple[Path, ...]]:
-        if variant not in DEFAULT_CACHE_BUDGETS:
+        if variant not in CACHE_VARIANTS:
             raise ValueError(f"unsupported cache variant: {variant}")
         old_row = self.store.get_cache_row(asset_id, variant)
         digest = _cache_digest(fingerprint, variant)

@@ -104,7 +104,9 @@ final class LibraryModel {
     var openingBatchID: String?
     var previewPhoto: Photo? {
         didSet {
-            if oldValue?.id != previewPhoto?.id { cancelPreviewNavigation() }
+            guard oldValue?.id != previewPhoto?.id else { return }
+            cancelPreviewNavigation()
+            if previewPhoto == nil { developing = false } else if developing { updateDevelopedPhoto() }
         }
     }
     var isPreviewPaging = false
@@ -134,6 +136,10 @@ final class LibraryModel {
     private var savingSequence = false
     var isSaving: Bool { savingSequence || organizationBusy || annotationQueue.isSaving }
     let annotationQueue: AnnotationQueue
+    let develop: DevelopModel
+    var developing = false {
+        didSet { if oldValue != developing { updateDevelopedPhoto() } }
+    }
     var total = 0
     var nextOffset: Int?
     var errorMessage: String?
@@ -165,6 +171,7 @@ final class LibraryModel {
         self.service = connection
         annotationQueue = AnnotationQueue(client: client, service: connection, store: annotationStore)
         self.preferences = preferences
+        develop = DevelopModel(client: client, preferences: preferences)
         showingPhotoInfo = preferences.bool(forKey: "showingPhotoInfo")
         searchOrder = preferences.string(forKey: "searchOrder").flatMap(PhotoSearchOrder.init(rawValue:))
             ?? (preferences.bool(forKey: "moreVariety") ? .variety : .closest)
@@ -172,6 +179,12 @@ final class LibraryModel {
         minimumColumnWidth = savedWidth > 0 ? min(420, max(190, savedWidth)) : 224
         annotationQueue.didSave = { [weak self] updated, drained, rating, caption, flag in
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
+        }
+        develop.notify = { [weak self] in self?.showNotice($0) }
+        develop.didSave = { [weak self] id, developed in
+            guard let self, let index = photos.firstIndex(where: { $0.id == id }),
+                  (photos[index].developed ?? false) != developed else { return }
+            photos[index].developed = developed
         }
     }
 

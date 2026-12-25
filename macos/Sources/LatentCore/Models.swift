@@ -23,12 +23,20 @@ public struct Photo: Codable, Identifiable, Hashable, Sendable {
     public var similarity: Double?
     public var timelapse: TimelapseBadge?
     public var exif: PhotoEXIF?
+    /// True when develop settings are saved for this photo. Previews still show the camera's picture.
+    public var developed: Bool?
 
     /// The cached preview has already had EXIF orientation applied.
     public var aspectRatio: Double {
         guard let width = previewWidth, let height = previewHeight,
               width > 0, height > 0 else { return 1 }
         return Double(width) / Double(height)
+    }
+
+    /// The RAW formats that `latent/formats.py` imports.
+    public var isRAW: Bool {
+        ["arw", "cr2", "cr3", "nef", "nrw", "raf", "dng", "orf", "rw2", "pef", "srw"]
+            .contains((name as NSString).pathExtension.lowercased())
     }
 
     public var captureDay: String? {

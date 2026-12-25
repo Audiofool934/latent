@@ -6,6 +6,8 @@ struct PhotoInfoPanel: NSViewRepresentable {
     let model: LibraryModel
     let requested: Bool
     let resetRequest: UUID
+    /// Width at the right edge that the panel leaves free until the user moves it.
+    var reserved: CGFloat = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -18,6 +20,7 @@ struct PhotoInfoPanel: NSViewRepresentable {
     func updateNSView(_ view: AnchorView, context: Context) {
         context.coordinator.model = model
         context.coordinator.requested = requested
+        context.coordinator.reserved = reserved
         context.coordinator.resetIfNeeded(resetRequest)
         context.coordinator.attach(view)
     }
@@ -39,6 +42,7 @@ struct PhotoInfoPanel: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSWindowDelegate {
         var model: LibraryModel
         var requested = false
+        var reserved: CGFloat = 0
         weak var anchor: AnchorView?
         weak var owner: NSWindow?
         private var panel: Panel?
@@ -118,7 +122,7 @@ struct PhotoInfoPanel: NSViewRepresentable {
         private func positionAtGallery() {
             guard let anchor, let owner else { return }
             let rect = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-            position(NSRect(x: rect.maxX - 336, y: rect.minY + 12, width: 312, height: 358))
+            position(NSRect(x: rect.maxX - 336 - reserved, y: rect.minY + 12, width: 312, height: 358))
         }
 
         private func position(_ frame: NSRect) {

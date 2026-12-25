@@ -65,7 +65,12 @@ struct PhotoReviewBar: View {
             }
             Spacer(minLength: 0)
             icon("Find similar", symbol: "photo.badge.magnifyingglass") { model.findSimilar() }
-            icon("Edit in PhotoLab", symbol: "slider.horizontal.3") { model.beginEditing() }
+            icon("Develop", symbol: "slider.horizontal.3", color: model.developing ? .accentColor : .secondary) {
+                model.toggleDeveloping()
+            }
+            .help("Develop this RAW photo (D)")
+            .disabled(!single || photo?.isRAW != true).accessibilityIdentifier("develop-photo")
+            icon("Edit in PhotoLab", symbol: "arrow.up.forward.app") { model.beginEditing() }
                 .disabled(model.editingBusy || !editable || model.batches.contains(where: \.transferring))
                 .accessibilityIdentifier("edit-in-photolab")
             Menu {

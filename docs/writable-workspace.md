@@ -22,7 +22,16 @@ Latent 的用户创作状态已经与可重建 Library 索引物理分离。
 Schema 3 在现有 `photo_annotations` 表中增加 `flag` 字段。
 旧记录默认 `unmarked`，原有星级、caption 和 Sequence 保持不变。
 标记、星级与 caption 按字段独立更新，Reject 不删除原图或 workspace 引用。
-导出包含标记，导入继续兼容 schema 1、2、3、4，旧导入文件缺少标记时默认为 `unmarked`。
+导出包含标记，导入继续兼容 schema 1 至 5，旧导入文件缺少标记时默认为 `unmarked`。
+
+## Develop settings
+
+Schema 6 新增 `photo_develops` 表，每张照片最多保存一份显影设置。
+记录包含档案引用、fingerprint、文件名、版本化的 `recipe_json` 和 `updated_at`，不包含任何像素。
+设置回到相机原始状态时，对应记录会被删除。
+保存时必须提供上次读取的 `updated_at`；如果其他客户端已经修改，保存会被拒绝，不会静默覆盖。
+导出文件的 `develops` 字段包含全部设置，导入旧版本文件时该字段可以缺失。
+升级会在首次打开 workspace 时自动完成；旧版本代码不能再打开升级后的 workspace，升级前可以先运行 `latent workspace-backup`。
 
 ## Sequence folder hierarchy
 

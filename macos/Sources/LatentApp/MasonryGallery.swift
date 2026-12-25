@@ -349,6 +349,7 @@ struct MasonryGallery: NSViewRepresentable {
         guard !isPresentationRetired else { return }
         cell.date.stringValue = String(repeating: "★", count: photo.rating ?? 0)
             + ((photo.rating ?? 0) > 0 ? "  ·  " : "") + PhotoFormatting.day(photo.captureDay)
+            + (photo.developed == true ? " · Edited" : "")
             + (photo.timelapse.map { " · \($0.photoCount) frames" } ?? "")
         let flag = photo.flag ?? .unmarked
         cell.flag.isHidden = flag == .unmarked
@@ -356,6 +357,7 @@ struct MasonryGallery: NSViewRepresentable {
         cell.flag.layer?.backgroundColor = flag == .unmarked ? nil : NSColor.black.withAlphaComponent(0.7).cgColor
         cell.flag.contentTintColor = flag == .pick ? .systemGreen : .systemRed
         cell.setAccessibilityLabel("\(photo.name), \(PhotoFormatting.day(photo.captureDay)), \(flag.rawValue), \(photo.rating ?? 0) stars"
+            + (photo.developed == true ? ", edited" : "")
             + (photo.timelapse.map { ", time-lapse group, \($0.photoCount) frames" } ?? ""))
 
     }

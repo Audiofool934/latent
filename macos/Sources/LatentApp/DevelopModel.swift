@@ -1,0 +1,419 @@
+import AppKit
+import LatentCore
+import LatentDevelop
+import Observation
+
+/// One photo's edit while Latent is open: its settings, undo history, and save state.
+@MainActor @Observable
+final class DevelopSession {
+    enum SaveState: Equatable { case saved, waiting, saving, failed(String) }
+
+    let photo: Photo
+    let dataID: String
+    private(set) var recipe: DevelopRecipe
+    private(set) var undoSteps: [DevelopRecipe] = []
+    private(set) var redoSteps: [DevelopRecipe] = []
+    private(set) var saveState = SaveState.saved
+    @ObservationIgnored private(set) var updatedAt: String?
+    @ObservationIgnored private var savedRecipe: DevelopRecipe
+    @ObservationIgnored private var isAdjusting = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private let client: LibraryClient
+    @ObservationIgnored var didSave: ((DevelopSession) -> Void)?
+
+    init(photo: Photo, saved: SavedDevelop<DevelopRecipe>, client: LibraryClient) {
+        self.photo = photo
+        self.client = client
+        dataID = saved.dataId
+        updatedAt = saved.updatedAt
+        recipe = saved.recipe ?? .neutral
+        savedRecipe = saved.recipe ?? .neutral
+    }
+
+    var needsSave: Bool { recipe != savedRecipe }
+
+    /// A drag is one undo step, however many values it passes through.
+    func beginAdjusting() {
+        guard !isAdjusting else { return }
+        isAdjusting = true
+        undoSteps.append(recipe)
+    }
+
+    func endAdjusting() {
+        guard isAdjusting else { return }
+        isAdjusting = false
+        if undoSteps.last == recipe { undoSteps.removeLast() } else { redoSteps = [] }
+        scheduleSave()
+    }
+
+    func change(_ next: DevelopRecipe) {
+        guard next != recipe else { return }
+        if !isAdjusting {
+            undoSteps.append(recipe)
+            redoSteps = []
+        }
+        recipe = next
+        if undoSteps.count > 200 { undoSteps.removeFirst(undoSteps.count - 200) }
+        scheduleSave()
+    }
+
+    func undo() {
+        endAdjusting()
+        guard let previous = undoSteps.popLast() else { return }
+        redoSteps.append(recipe)
+        recipe = previous
+        scheduleSave()
+    }
+
+    func redo() {
+        endAdjusting()
+        guard let next = redoSteps.popLast() else { return }
+        undoSteps.append(recipe)
+        recipe = next
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
+        guard needsSave else {
+            if saveState == .waiting { saveState = .saved }
+            return
+        }
+        // A running save starts another one when it finds a newer recipe.
+        guard saveState != .saving else { return }
+        saveState = .waiting
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { await save() }
+        }
+    }
+
+    /// Saves after a failure. The edit on screen wins, also over a change made somewhere else.
+    @discardableResult
+    func saveAgain() async -> Bool {
+        if let latest = try? await client.develop(photo.id, as: DevelopRecipe.self), latest.dataId == dataID {
+            updatedAt = latest.updatedAt
+        }
+        return await save()
+    }
+
+    /// Saves now, and again if the recipe changed meanwhile.
+    @discardableResult
+    func save() async -> Bool {
+        while saveState == .saving {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        saveTask = nil
+        while needsSave {
+            let sent = recipe
+            saveState = .saving
+            do {
+                let saved = try await client.saveDevelop(sent, for: photo, expectedUpdatedAt: updatedAt, dataID: dataID)
+                updatedAt = saved.updatedAt
+                savedRecipe = sent
+            } catch {
+                saveState = .failed(error.localizedDescription)
+                return false
+            }
+        }
+        saveState = .saved
+        didSave?(self)
+        return true
+    }
+}
+
+/// The develop view's state: the open photo, its local original, and its export.
+@MainActor @Observable
+final class DevelopModel {
+    enum Phase: Equatable {
+        case idle
+        case unsupported
+        case waiting
+        case downloading(done: Int64, total: Int64)
+        case opening
+        case ready
+        case failed(String)
+    }
+
+    private(set) var photo: Photo?
+    private(set) var phase = Phase.idle
+    private(set) var session: DevelopSession?
+    private(set) var renderer: DevelopRenderer?
+    /// The first drawn frame replaces the camera's preview.
+    private(set) var hasDrawn = false
+    var comparing = false
+    var zoom: CGFloat = 1
+    /// Screen pixels for each photo pixel, reported by the canvas.
+    var displayScale: CGFloat = 0
+    /// The canvas size in device pixels, so the first decode already fits the window.
+    @ObservationIgnored var fitLongEdge: CGFloat = 2048
+
+    var showingExport = false
+    private(set) var isExporting = false
+    private(set) var exportError: String?
+    private(set) var exportedFile: URL?
+    var exportOptions: DevelopExportOptions {
+        didSet { preferences.set(try? JSONEncoder().encode(exportOptions), forKey: "developExportOptions") }
+    }
+    var exportFolder: URL? {
+        didSet { preferences.set(exportFolder?.path, forKey: "developExportFolder") }
+    }
+
+    /// Edits not yet saved stay here after the view moves to another photo.
+    private var sessions: [Int: DevelopSession] = [:]
+    @ObservationIgnored private var openTask: Task<Void, Never>?
+    @ObservationIgnored private let client: LibraryClient
+    @ObservationIgnored private let preferences: UserDefaults
+    @ObservationIgnored var didSave: ((Int, Bool) -> Void)?
+    /// Reports something about a photo that the view has already left.
+    @ObservationIgnored var notify: ((String) -> Void)?
+    @ObservationIgnored private var exportTask: Task<Void, Never>?
+
+    init(client: LibraryClient, preferences: UserDefaults) {
+        self.client = client
+        self.preferences = preferences
+        exportOptions = preferences.data(forKey: "developExportOptions")
+            .flatMap { try? JSONDecoder().decode(DevelopExportOptions.self, from: $0) } ?? DevelopExportOptions()
+        exportFolder = preferences.string(forKey: "developExportFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    var recipe: DevelopRecipe { session?.recipe ?? .neutral }
+    var camera: CameraSettings? { renderer?.info.camera }
+    var canEdit: Bool { phase == .ready && session != nil }
+    var hasUnsavedEdits: Bool { sessions.values.contains(where: \.needsSave) }
+    /// Failed saves of photos that are no longer open.
+    var unsavedElsewhere: [DevelopSession] {
+        sessions.values.filter { session in
+            guard session.photo.id != photo?.id, case .failed = session.saveState else { return false }
+            return true
+        }.sorted { $0.photo.name < $1.photo.name }
+    }
+
+    /// Opens a photo and asks for the next ones ahead of time.
+    func open(_ photo: Photo, next: [Photo], dataID: String?) {
+        guard photo.id != self.photo?.id || phase.isFailure else { return }
+        leavePhoto()
+        self.photo = photo
+        guard photo.isRAW else { phase = .unsupported; return }
+        guard let dataID else { phase = .failed("The library is not connected."); return }
+        phase = .waiting
+        let ids = [photo.id] + next.filter(\.isRAW).prefix(2).map(\.id)
+        openTask = Task {
+            do {
+                async let settings = client.develop(photo.id, as: DevelopRecipe.self)
+                let url = try await original(ids, dataID: dataID)
+                let saved = try await settings
+                guard saved.dataId == dataID else {
+                    throw LibraryError.server("The library connection changed. Close the develop view and open it again.")
+                }
+                phase = .opening
+                let renderer = try await DevelopRenderer.open(url, fitLongEdge: fitLongEdge)
+                guard !Task.isCancelled else { renderer.close(); return }
+                self.renderer = renderer
+                session = resume(photo, saved: saved)
+                phase = .ready
+            } catch {
+                if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    func retry(next: [Photo], dataID: String?) {
+        guard let photo, phase.isFailure else { return }
+        open(photo, next: next, dataID: dataID)
+    }
+
+    func close() {
+        leavePhoto()
+        photo = nil
+        phase = .idle
+    }
+
+    private func leavePhoto() {
+        openTask?.cancel()
+        openTask = nil
+        renderer?.close()
+        renderer = nil
+        if let session {
+            session.endAdjusting()
+            Task {
+                if await !session.save() {
+                    notify?("Edits to \(session.photo.name) are not saved yet. Open it in Develop to save them again.")
+                }
+                prune()
+            }
+        }
+        session = nil
+        hasDrawn = false
+        comparing = false
+        zoom = 1
+        showingExport = false
+        exportError = nil
+        exportedFile = nil
+    }
+
+    /// Unsaved work wins over the stored copy; its save then reports a conflict instead of hiding it.
+    private func resume(_ photo: Photo, saved: SavedDevelop<DevelopRecipe>) -> DevelopSession {
+        if let kept = sessions[photo.id], kept.dataID == saved.dataId,
+           kept.needsSave || kept.updatedAt == saved.updatedAt { return kept }
+        let session = DevelopSession(photo: photo, saved: saved, client: client)
+        session.didSave = { [weak self] session in self?.didSave?(session.photo.id, !session.recipe.isNeutral) }
+        sessions[photo.id] = session
+        return session
+    }
+
+    /// Undo history stays for recent photos only.
+    private func prune() {
+        guard sessions.count > 20 else { return }
+        for (id, session) in sessions where !session.needsSave && id != photo?.id { sessions[id] = nil }
+    }
+
+    private func original(_ ids: [Int], dataID: String) async throws -> URL {
+        var state = try await client.requestOriginals(ids, dataID: dataID).first
+        while true {
+            try Task.checkCancellation()
+            guard let current = state, current.assetId == ids[0] else { throw LibraryError.invalidResponse }
+            if let url = current.fileURL { return url }
+            if current.status == .failed { throw LibraryError.server(current.error ?? "The original could not be copied.") }
+            if current.status == .missing { throw LibraryError.server("The copy stopped before it finished.") }
+            phase = current.status == .downloading
+                ? .downloading(done: current.bytesDone, total: current.bytesTotal) : .waiting
+            try await Task.sleep(for: .milliseconds(250))
+            state = try await client.originals([ids[0]]).first
+        }
+    }
+
+    func drew(_ result: Result<Bool, any Error>, renderer: DevelopRenderer) {
+        guard renderer === self.renderer else { return }
+        switch result {
+        case .success(true): if !hasDrawn { hasDrawn = true }
+        case .success(false): break
+        case .failure(let error): phase = .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: Editing
+
+    func value(of setting: DevelopSetting) -> Double {
+        guard let camera else { return 0 }
+        return recipe.value(of: setting, camera: camera)
+    }
+
+    func set(_ setting: DevelopSetting, to value: Double) {
+        guard canEdit, let session, let camera else { return }
+        var next = session.recipe
+        next.set(setting, to: value, camera: camera)
+        comparing = false
+        session.change(next)
+    }
+
+    func reset(_ setting: DevelopSetting) {
+        guard canEdit, let session, let camera else { return }
+        var next = session.recipe
+        next.reset(setting, camera: camera)
+        session.change(next)
+    }
+
+    func resetWhiteBalance() {
+        guard canEdit, let session else { return }
+        var next = session.recipe
+        next.whiteBalance = nil
+        session.change(next)
+    }
+
+    func resetAll() {
+        guard canEdit else { return }
+        session?.change(.neutral)
+    }
+
+    // MARK: Quitting
+
+    var isBusy: Bool { hasUnsavedEdits || isExporting }
+
+    /// Saves every waiting edit and lets a running export finish.
+    func finishWork() async {
+        for session in Array(sessions.values) where session.needsSave {
+            session.endAdjusting()
+            await session.save()
+        }
+        await exportTask?.value
+    }
+
+    // MARK: Export
+
+    func chooseExportFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = exportFolder
+        panel.prompt = "Choose"
+        panel.message = "Choose where finished photos go"
+        if panel.runModal() == .OK { exportFolder = panel.url }
+        // The folder panel closes the popover behind it.
+        Task { showingExport = canEdit }
+    }
+
+    func confirmExport() {
+        guard exportFolder != nil, !isExporting else { return }
+        showingExport = false
+        export()
+    }
+
+    func export() {
+        guard canEdit, !isExporting, let photo, let renderer, let exportFolder else { return }
+        isExporting = true
+        exportError = nil
+        exportedFile = nil
+        let name = (photo.name as NSString).deletingPathExtension
+        let (recipe, options, source) = (recipe, exportOptions, renderer.url)
+        exportTask = Task {
+            defer { isExporting = false }
+            do {
+                let file = try await DevelopExport.write(source, recipe: recipe, options: options, name: name, to: exportFolder)
+                if self.photo?.id == photo.id { exportedFile = file } else { notify?("Exported \(file.lastPathComponent)") }
+            } catch {
+                if self.photo?.id == photo.id { exportError = error.localizedDescription } else {
+                    notify?("\(photo.name) was not exported. \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+}
+
+extension DevelopModel.Phase {
+    var isFailure: Bool { if case .failed = self { true } else { false } }
+}
+
+extension LibraryModel {
+    /// The develop view works on the previewed photo, so paging and rating keep working in it.
+    func startDeveloping() {
+        guard service.isConnected else { return }
+        if previewPhoto == nil { previewSelection() }
+        guard previewPhoto != nil else { return }
+        developing = true
+    }
+
+    func toggleDeveloping() {
+        if developing { developing = false } else { startDeveloping() }
+    }
+
+    /// Called when the mode or the previewed photo changes.
+    func updateDevelopedPhoto() {
+        guard developing, let photo = previewPhoto else {
+            develop.close()
+            return
+        }
+        develop.open(photo, next: photosAfter(photo), dataID: service.identity?.dataId)
+    }
+
+    func retryDeveloping() {
+        guard let photo = develop.photo else { return }
+        develop.retry(next: photosAfter(photo), dataID: service.identity?.dataId)
+    }
+
+    private func photosAfter(_ photo: Photo) -> [Photo] {
+        guard let index = photos.firstIndex(where: { $0.id == photo.id }) else { return [] }
+        return Array(photos[(index + 1)...].prefix(2))
+    }
+}

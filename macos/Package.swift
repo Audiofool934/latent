@@ -10,9 +10,12 @@ let package = Package(
     ],
     targets: [
         .target(name: "LatentCore"),
-        .executableTarget(name: "LatentApp", dependencies: ["LatentCore"]),
+        .target(name: "LatentDevelop"),
+        .executableTarget(name: "LatentApp", dependencies: ["LatentCore", "LatentDevelop"]),
         .executableTarget(name: "LatentBenchmark", dependencies: ["LatentCore"], path: "Tools/LatentBenchmark"),
         .testTarget(name: "LatentCoreTests", dependencies: ["LatentCore"]),
-        .testTarget(name: "LatentAppTests", dependencies: ["LatentApp", "LatentCore"]),
+        .target(name: "SampleRAW", path: "Tests/SampleRAW"),
+        .testTarget(name: "LatentDevelopTests", dependencies: ["LatentDevelop", "SampleRAW"]),
+        .testTarget(name: "LatentAppTests", dependencies: ["LatentApp", "LatentCore", "LatentDevelop", "SampleRAW"]),
     ]
 )

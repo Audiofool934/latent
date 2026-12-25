@@ -51,7 +51,9 @@ struct LatentApp: App {
                 .frame(minWidth: 960, minHeight: 640)
                 .task {
                     delegate.stopService = { model.shutdownService() }
-                    delegate.hasUndurableEdits = { model.annotationQueue.hasUndurableEdits }
+                    delegate.hasUndurableEdits = { model.annotationQueue.hasUndurableEdits || model.develop.hasUnsavedEdits }
+                    delegate.isDeveloping = { model.develop.isBusy }
+                    delegate.finishDeveloping = { await model.develop.finishWork() }
                     await model.start()
                 }
         }
@@ -84,6 +86,11 @@ struct LatentApp: App {
                 Divider()
                 Button("Open Preview") { model.previewSelection() }
                     .disabled(model.selectedPhoto == nil)
+                Button(model.developing ? "Close Develop" : "Develop") { model.toggleDeveloping() }
+                    .disabled(!model.developing && (model.selectedPhoto?.isRAW != true || model.showingSequences))
+                Button("Export Photo…") { model.develop.showingExport = true }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(!model.developing || !model.develop.canEdit)
                 Button(model.showingPhotoInfo ? "Hide Photo Info" : "Show Photo Info") { model.showingPhotoInfo.toggle() }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing || model.showingCurator || model.showingMotifs)
@@ -99,15 +106,26 @@ struct LatentApp: App {
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopService: (() -> Void)?
     var hasUndurableEdits: (() -> Bool)?
+    var isDeveloping: (() -> Bool)?
+    var finishDeveloping: (() async -> Void)?
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard hasUndurableEdits?() == true else { return .terminateNow }
+        guard hasUndurableEdits?() == true || isDeveloping?() == true else { return .terminateNow }
+        // Develop edits save shortly after a change, and an export takes seconds, so quitting waits.
+        Task {
+            await finishDeveloping?()
+            sender.reply(toApplicationShouldTerminate: hasUndurableEdits?() != true || confirmLosingEdits())
+        }
+        return .terminateLater
+    }
+
+    private func confirmLosingEdits() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Some edits could not be kept on this Mac."
         alert.informativeText = "Keep Latent open and retry saving. Quitting now will lose edits that are only in memory."
         alert.addButton(withTitle: "Keep Latent Open")
         alert.addButton(withTitle: "Quit and Lose Unsaved Edits")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func applicationWillTerminate(_ notification: Notification) { stopService?() }

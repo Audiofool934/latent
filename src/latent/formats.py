@@ -21,10 +21,11 @@ RAW_PHOTO_EXTENSIONS = {
 PHOTO_EXTENSIONS = RAW_PHOTO_EXTENSIONS | JPEG_EXTENSIONS | {"png", "tif", "tiff"} | HEIF_EXTENSIONS
 SIDECAR_EXTENSIONS = {"dop", "xmp"}
 # Images derived from an original are archived but never shown as photos: Sony video
-# thumbnails (C0423T01.JPG) and DxO PhotoLab exports (DSC00605_DxO.jpg, DSC00605_DxO_1.tif).
+# thumbnails (C0423T01.JPG), DxO PhotoLab exports (DSC00605_DxO.jpg, DSC00605_DxO_1.tif), and
+# Latent's own exports (DSC00605_Latent.heic, DSC00605_Latent_2.jpg).
 VIDEO_THUMBNAIL_STEM = re.compile(r"^c\d+t\d+$", re.IGNORECASE)
-DXO_EXPORT_SUFFIX = re.compile(r"_dxo(?:[-_\d].*)?$", re.IGNORECASE)
+EXPORT_SUFFIX = re.compile(r"_(?:dxo(?:[-_\d].*)?|latent(?:_\d+)?)$", re.IGNORECASE)
 
 
 def is_derivative(stem: str) -> bool:
-    return bool(VIDEO_THUMBNAIL_STEM.fullmatch(stem) or DXO_EXPORT_SUFFIX.search(stem))
+    return bool(VIDEO_THUMBNAIL_STEM.fullmatch(stem) or EXPORT_SUFFIX.search(stem))

@@ -1,9 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Zoom is relative to the fitted cached image, not to the original photo's pixels.
+/// Zoom is relative to the photo fitted in the view.
 struct PhotoPreviewGeometry {
     static let maximumZoom: CGFloat = 8
+    /// The develop view raises this so that every photo can reach its own full size.
+    var zoomLimit = Self.maximumZoom
     private(set) var imageSize: CGSize
     private(set) var viewportSize: CGSize
     private(set) var zoom: CGFloat = 1
@@ -42,7 +44,7 @@ struct PhotoPreviewGeometry {
 
     mutating func setZoom(_ requested: CGFloat, anchor: CGPoint? = nil) {
         guard requested.isFinite else { return }
-        let next = min(Self.maximumZoom, max(1, requested))
+        let next = min(zoomLimit, max(1, requested))
         let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
         let point = anchor ?? center
         let ratio = next / zoom
@@ -73,12 +75,9 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     }
 }
 
-/// This view owns only image gestures. Window-scoped gallery keys still use GalleryKeyboard.
-@MainActor final class PhotoPreviewCanvas: NSView {
-    private(set) var geometry = PhotoPreviewGeometry()
-    private var photoID: Int?
-    private var sourceImage: CGImage?
-    private var drawingImage: NSImage?
+/// Pinch, scroll, drag, and double-click for a photo. Window-scoped gallery keys still use GalleryKeyboard.
+@MainActor class PhotoZoomCanvas: NSView {
+    var geometry = PhotoPreviewGeometry()
     private var dragOrigin: (point: CGPoint, offset: CGSize)?
     private var isDragging = false
     var onZoomChange: ((CGFloat) -> Void)?
@@ -93,27 +92,26 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         layer?.masksToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("Photo preview")
-        setAccessibilityIdentifier("photo-preview-canvas")
         toolTip = "Pinch or Option-scroll to zoom. Drag or scroll to pan. Double-click to zoom or fit."
         setAccessibilityHelp(toolTip)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(image: CGImage, photoID: Int, zoom: CGFloat) {
-        if self.photoID != photoID {
-            self.photoID = photoID
-            dragOrigin = nil
-            isDragging = false
-            geometry = PhotoPreviewGeometry(imageSize: CGSize(width: image.width, height: image.height),
-                                            viewportSize: bounds.size)
-        }
-        if sourceImage !== image {
-            sourceImage = image
-            drawingImage = NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
-            needsDisplay = true
-        }
+    /// The zoom that a double-click opens.
+    var closeZoom: CGFloat { 2 }
+
+    /// Draws the photo again after its position changes.
+    func redraw() { needsDisplay = true }
+
+    func start(imageSize: CGSize) {
+        dragOrigin = nil
+        isDragging = false
+        geometry = PhotoPreviewGeometry(imageSize: imageSize, viewportSize: bounds.size)
+    }
+
+    /// Applies a zoom chosen outside the canvas.
+    func apply(zoom: CGFloat) {
         geometry.resize(to: bounds.size)
         if geometry.zoom != zoom {
             dragOrigin = nil
@@ -125,21 +123,15 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     override func layout() {
         super.layout()
         geometry.resize(to: bounds.size)
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.current?.imageInterpolation = .high
-        drawingImage?.draw(in: geometry.imageFrame, from: .zero, operation: .sourceOver,
-                           fraction: 1, respectFlipped: true, hints: nil)
+        redraw()
     }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: geometry.zoom > 1 ? .openHand : .zoomIn)
     }
 
-    private func updatePresentation() {
-        needsDisplay = true
+    func updatePresentation() {
+        redraw()
         window?.invalidateCursorRects(for: self)
         setAccessibilityValue(geometry.zoom == 1 ? "Fit to window" : String(format: "%.1f times fit", geometry.zoom))
     }
@@ -154,7 +146,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     }
 
     private func toggleZoom(at point: CGPoint) {
-        setZoom(geometry.zoom > 1 ? 1 : 2, anchor: point)
+        setZoom(geometry.zoom > 1 ? 1 : closeZoom, anchor: point)
     }
 
     override func magnify(with event: NSEvent) {
@@ -173,7 +165,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
             let multiplier: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
             geometry.pan(to: CGSize(width: geometry.offset.width + event.scrollingDeltaX * multiplier,
                                     height: geometry.offset.height + event.scrollingDeltaY * multiplier))
-            needsDisplay = true
+            redraw()
         }
         // Never forward a preview scroll into the retained gallery underneath it.
     }
@@ -198,7 +190,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         NSCursor.closedHand.set()
         geometry.pan(to: CGSize(width: origin.offset.width + delta.width,
                                 height: origin.offset.height + delta.height))
-        needsDisplay = true
+        redraw()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -213,5 +205,37 @@ struct PhotoPreviewViewport: NSViewRepresentable {
             dragOrigin = nil
             isDragging = false
         }
+    }
+}
+
+@MainActor final class PhotoPreviewCanvas: PhotoZoomCanvas {
+    private var photoID: Int?
+    private var sourceImage: CGImage?
+    private var drawingImage: NSImage?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityLabel("Photo preview")
+        setAccessibilityIdentifier("photo-preview-canvas")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(image: CGImage, photoID: Int, zoom: CGFloat) {
+        if self.photoID != photoID {
+            self.photoID = photoID
+            start(imageSize: CGSize(width: image.width, height: image.height))
+        }
+        if sourceImage !== image {
+            sourceImage = image
+            drawingImage = NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
+        }
+        apply(zoom: zoom)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.current?.imageInterpolation = .high
+        drawingImage?.draw(in: geometry.imageFrame, from: .zero, operation: .sourceOver,
+                           fraction: 1, respectFlipped: true, hints: nil)
     }
 }

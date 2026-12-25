@@ -52,7 +52,8 @@ struct LibraryView: View {
                             .opacity(model.previewPhoto == nil ? 1 : 0)
                             .allowsHitTesting(model.previewPhoto == nil)
                             .accessibilityHidden(model.previewPhoto != nil)
-                        if model.previewPhoto != nil { PhotoPreview(model: model) }
+                        if model.developing { DevelopView(model: model, develop: model.develop) }
+                        else if model.previewPhoto != nil { PhotoPreview(model: model) }
                     }
                     .disabled(!model.service.isConnected)
                     .overlay(alignment: .bottomLeading) {
@@ -66,7 +67,8 @@ struct LibraryView: View {
                             && !model.showingEditing && !model.showingLocations && !model.showingTrash && !model.showingImports
                             && !model.showingTimelapses && !model.showingCurator && !model.showingMotifs
                             && model.sequenceEditor == nil && model.folderEditor == nil,
-                        resetRequest: model.photoInfoPositionReset))
+                        resetRequest: model.photoInfoPositionReset,
+                        reserved: model.developing ? DevelopView.panelWidth : 0))
                     GeometryReader { geometry in
                         PhotoReviewBar(model: model, caption: $captionDraft, compact: geometry.size.width < 950)
                             .frame(maxWidth: 1060)

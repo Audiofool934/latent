@@ -21,7 +21,7 @@ from .filesystem import filesystem_asset, range_source
 from .folder_output import copy_finished_photo, sha256
 from .folder_output import destination as copy_destination
 from .formats import (
-    DXO_EXPORT_SUFFIX,
+    EXPORT_SUFFIX,
     JPEG_EXTENSIONS,
     PHOTO_EXTENSIONS,
     RAW_PHOTO_EXTENSIONS,
@@ -817,10 +817,10 @@ class ImportManager:
             return next(
                 (i for i in candidates if i["name"].casefold() == relative.stem.casefold()), None
             )
-        # A DxO export belongs to the original it was exported from; a video thumbnail has none.
+        # An export belongs to the original it was made from; a video thumbnail has none.
         stem = relative.stem
         if item["role"] == "derivative":
-            stem = DXO_EXPORT_SUFFIX.sub("", stem)
+            stem = EXPORT_SUFFIX.sub("", stem)
         return next(
             (
                 i

@@ -67,12 +67,13 @@ def test_workspace_sequence_crud_is_persistent_and_ordered(tmp_path: Path) -> No
         ]
         assert [item["position"] for item in remaining["items"]] == [0, 1]
         assert store.status() == {
-            "schema_version": 5,
+            "schema_version": 6,
             "database_path": str(workspace_dir / "workspace.sqlite"),
             "database_integrity": "ok",
             "sequences": 1,
             "items": 2,
             "annotations": 0,
+            "develops": 0,
             "archive_modified": False,
         }
 
@@ -345,7 +346,7 @@ def test_flags_migrate_from_v2_and_round_trip_independently_of_stars(tmp_path: P
             4, "Keep text", "reject"
         )
         payload = workspace.export_payload()
-        assert payload["schema_version"] == 5
+        assert payload["schema_version"] == 6
         with pytest.raises(ValueError, match="flag"):
             workspace.annotate([asset], flag="delete")
     with WorkspaceStore(tmp_path / "restored") as restored:

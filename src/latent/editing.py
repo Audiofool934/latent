@@ -421,7 +421,7 @@ class EditingManager:
         for item in batch["items"]:
             if item["downloaded"]:
                 continue
-            provider = self._input_provider(item)
+            provider = self.original_source(item)
             source = provider.source(item["remote_path"])
             if source.asset.fingerprint != item["fingerprint"]:
                 raise ConfigurationError(f"Archive file changed since indexing: {item['name']}")
@@ -445,7 +445,8 @@ class EditingManager:
         batch.update(status="ready", error=None)
         self._checkpoint(batch)
 
-    def _input_provider(self, item: dict) -> Any:
+    def original_source(self, item: dict) -> Any:
+        """Where to read an original: its folder, a verified archive copy, or the cloud."""
         source = item.get("source")
         if source and source.get("folder"):
             # Refresh the root after an explicit reconnect; imported identities stay stable.

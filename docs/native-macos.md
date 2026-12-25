@@ -178,6 +178,60 @@ The View menu exposes the same commands.
 The search field uses AppKit first-responder handling because the initial SwiftUI toolbar implementation did not reliably transfer focus from the gallery.
 Gallery shortcuts leave search and caption text entry, sheets, and Editing controls to their normal keyboard handling.
 
+## Develop view
+
+Press D, or choose **Develop** in the review bar, to edit the selected RAW photo.
+The view replaces the preview and keeps the review bar, so ratings, flags, captions, and W/E paging work while editing.
+
+- **Light:** exposure, contrast, highlights, shadows, whites, and blacks.
+- **Color:** temperature, tint, vibrance, and saturation.
+- **Detail:** sharpness and noise reduction.
+
+Click a value to type it, and double-click a setting's name to reset it.
+Cmd-Z and Shift-Cmd-Z undo and redo; one slider drag is one step.
+Backslash shows the photo before the edits.
+Double-click the photo for 1:1, where one photo pixel covers one screen pixel.
+Escape closes the export panel first, then the view.
+
+Edits save shortly after each change, and quitting waits for a save or an export that is still running.
+If a save fails, the edit stays in the app and the panel offers **Save again**.
+**Export…** (Shift-Cmd-E) writes a full-size HEIC (10-bit) or JPEG in Display P3 or sRGB, with the camera's EXIF data.
+Exported files are named `<name>_Latent`, never replace an existing file, and are not imported as new photos.
+
+### How it works
+
+- `LatentDevelop` is a separate Swift module that draws on the GPU; pixels never pass through Python.
+- Apple's RAW 9 engine demosaics, denoises, and sharpens.
+  Latent's own Core Image kernels in `GradingKernels.swift` apply tone and color afterwards.
+- The service copies each original into `<state-dir>/originals` before it opens, and copies the next two photos ahead of time.
+  Copies are read-only and hash-checked, an interrupted copy resumes, and the oldest copies make room within the `originals` budget (8 GiB by default).
+- One versioned recipe holds the settings.
+  `DevelopRecipe.swift` and `latent/develop.py` must accept the same names and limits.
+
+Four macOS 27.0 behaviors shape this code, and each has a comment where it matters:
+
+- RAW 9 returns a green cast unless the Core Image working space is extended linear sRGB.
+- At half size or below, reading `outputImage` twice without changing a property halves the image again.
+- Setting `scaleFactor`, even to the same value, decodes the photo again, which takes seconds.
+- Core Image returns wrong values when it computes only part of the highlights and shadows guide, so the guide is always finished whole.
+
+### Measured speed
+
+Measured on 2026-12-24 on the Mac mini (M6, macOS 27.0) at a 2400-pixel fitted size, on an otherwise quiet Mac, with one 42-megapixel and one 60-megapixel Sony file already on this Mac:
+
+| Action | Median | 95th percentile |
+| --- | --- | --- |
+| Exposure | 6-8 ms | 7-9 ms |
+| Exposure with highlights and shadows in use | 14-15 ms | 16-18 ms |
+| Shadows or vibrance | 4-6 ms | 5-8 ms |
+| Temperature | 7-8 ms | 10-11 ms |
+| Noise reduction | 12-16 ms | 16-26 ms |
+| Moving the photo at 1:1 | 6-8 ms | 33-55 ms |
+
+Opening a photo and drawing it took 0.8 to 1.3 seconds, the first 1:1 view 0.2 to 0.3 seconds, and a full-size HEIC export 2.1 to 3.4 seconds.
+These times cover drawing into memory, not frame pacing on screen.
+Heavy work in other apps makes them several times longer.
+
 ### Stable review controls and photo info
 
 The gallery stays mounted beneath the inline preview, preserving its scroll position when Space returns to the same photo.
@@ -416,7 +470,9 @@ Pre-change catalog and workspace backups are kept under `var/backups/navigation-
 
 ## Remaining scope
 
-The app does not yet bundle a Python runtime, replace the backend in Swift, or implement a RAW processing engine.
+The app does not yet bundle a Python runtime or replace the backend in Swift.
+The Develop view does not yet offer cropping, a histogram, local adjustments, retouching, or copying settings between photos.
+Cached previews and Curator results still use the camera's picture, not the edit.
 Explicit ownership of a supplied Python runtime is supported as described above.
 Grounded Curator notes (for any selected photo) and global Visual motifs are available directly in the native client alongside the existing web interface and CLI.
 Future performance claims about continuous scrolling should use frame pacing and Instruments on the target machine, including memory pressure and cold-cache conditions.

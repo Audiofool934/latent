@@ -42,6 +42,15 @@ struct GalleryKeyboard: NSViewRepresentable {
                   !model.showingEditing, !model.showingPhotoCaption, !model.showingImports,
                   model.sequenceEditor == nil,
                   !model.showingSequences else { return false }
+            if model.develop.showingExport {
+                // The export panel has no text field, so its keys arrive at this window.
+                switch event.keyCode {
+                case 53: model.develop.showingExport = false
+                case 36, 76: model.develop.confirmExport()
+                default: return false
+                }
+                return true
+            }
             return model.handleGalleryKey(event)
         }
 
@@ -57,19 +66,26 @@ extension LibraryModel {
             requestTrashSelection()
             return true
         }
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if developing, key == "z", event.modifierFlags.intersection([.command, .control, .option]) == .command {
+            if event.modifierFlags.contains(.shift) { develop.session?.redo() } else { develop.session?.undo() }
+            return true
+        }
         guard service.isConnected,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if let rating = Int(key), (0...5).contains(rating) { rateSelection(rating); return true }
         switch key {
         case "q": flagSelection(.pick)
         case "r": flagSelection(.reject)
+        case "d": toggleDeveloping()
+        case "\\" where developing: develop.comparing.toggle()
         case "w": stepPhoto(by: -1, extending: event.modifierFlags.contains(.shift))
         case "e": stepPhoto(by: 1, extending: event.modifierFlags.contains(.shift))
         default:
             switch event.keyCode {
             case 49: togglePreview()
             case 36: previewSelection()
+            case 53 where developing: developing = false
             case 53: guard previewPhoto != nil else { return false }; previewPhoto = nil
             case 123: stepPhoto(by: -1, extending: event.modifierFlags.contains(.shift))
             case 124: stepPhoto(by: 1, extending: event.modifierFlags.contains(.shift))

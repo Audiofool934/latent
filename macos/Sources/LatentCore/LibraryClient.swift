@@ -22,6 +22,20 @@ private struct SequenceLocationBody: Encodable, Sendable {
     }
 }
 
+/// A missing saved time means "nothing was saved before", so it must be encoded as JSON null.
+private struct DevelopBody<Recipe: Encodable & Sendable>: Encodable, Sendable {
+    let recipe: Recipe
+    let expectedUpdatedAt: String?
+    let expected: AnnotationExpectation
+    enum CodingKeys: String, CodingKey { case recipe, expected_updated_at, expected }
+    func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(recipe, forKey: .recipe)
+        try values.encode(expectedUpdatedAt, forKey: .expected_updated_at)
+        try values.encode(expected, forKey: .expected)
+    }
+}
+
 private final class LocalServiceSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -408,6 +422,32 @@ public final class LibraryClient: Sendable {
         let response: EditingResponse = try await send("api/editing/\(id)/\(action)", method: "POST",
             body: Body(cleanup_policy: policy, expected_data_id: expectedDataID, expected_updated_at: expectedUpdatedAt, exports: exports))
         return response.batch
+    }
+
+    public func develop<Recipe: Decodable & Sendable>(_ photoID: Int, as _: Recipe.Type) async throws -> SavedDevelop<Recipe> {
+        try await get("api/develop/\(photoID)")
+    }
+
+    public func saveDevelop<Recipe: Codable & Sendable>(_ recipe: Recipe, for photo: Photo, expectedUpdatedAt: String?,
+                                                        dataID: String) async throws -> SavedDevelop<Recipe> {
+        try await send("api/develop/\(photo.id)", method: "PUT", body: DevelopBody(recipe: recipe,
+            expectedUpdatedAt: expectedUpdatedAt,
+            expected: AnnotationExpectation(dataID: dataID, assets: [try AnnotationTarget(photo: photo)])))
+    }
+
+    /// Asks the service to copy originals to this Mac, the photo on screen first.
+    public func requestOriginals(_ ids: [Int], dataID: String) async throws -> [LocalOriginal] {
+        struct Body: Encodable, Sendable { let asset_ids: [Int]; let expected_data_id: String }
+        let response: LocalOriginals = try await send("api/develop/originals", method: "POST",
+            body: Body(asset_ids: ids, expected_data_id: dataID))
+        return response.originals
+    }
+
+    public func originals(_ ids: [Int]) async throws -> [LocalOriginal] {
+        let response: LocalOriginals = try await get("api/develop/originals", query: [
+            URLQueryItem(name: "ids", value: ids.map(String.init).joined(separator: ",")),
+        ])
+        return response.originals
     }
 
     public func locations() async throws -> LibraryLocations { try await get("api/locations") }
