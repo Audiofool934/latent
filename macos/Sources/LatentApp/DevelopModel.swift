@@ -200,12 +200,17 @@ final class DevelopModel {
         let ids = [photo.id] + next.filter(\.isRAW).prefix(2).map(\.id)
         openTask = Task {
             do {
+                // Reading the settings before a running save ends would bring back the old ones.
+                if let kept = sessions[photo.id], kept.needsSave { await kept.save() }
+                try Task.checkCancellation()
                 async let settings = client.develop(photo.id, as: DevelopRecipe.self)
                 let url = try await original(ids, dataID: dataID)
                 let saved = try await settings
                 guard saved.dataId == dataID else {
                     throw LibraryError.server("The library connection changed. Close the develop view and open it again.")
                 }
+                // The view may have moved to another photo, whose state must stay.
+                try Task.checkCancellation()
                 phase = .opening
                 let renderer = try await DevelopRenderer.open(url, fitLongEdge: fitLongEdge)
                 guard !Task.isCancelled else { renderer.close(); return }

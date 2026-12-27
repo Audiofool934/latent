@@ -13,6 +13,8 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         /// The version stamp that the workspace holds.
         var stored: String?
         var original = ""
+        /// Holds back the answer to a save, and to a request for an original, as a busy service does.
+        var saveDelay = 0.0, originalDelay = 0.0
     }
     static let fixture = Mutex(Fixture())
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -29,6 +31,15 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
             sent = try! JSONSerialization.jsonObject(with: body) as? [String: Any]
         }
         let isOriginal = request.url!.path == "/api/develop/originals"
+        let delay = Self.fixture.withLock { isOriginal ? $0.originalDelay : sent == nil ? 0 : $0.saveDelay }
+        guard delay > 0 else { answer(sent, isOriginal: isOriginal); return }
+        let body = SentBody(value: sent)
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { self.answer(body.value, isOriginal: isOriginal) }
+    }
+
+    private struct SentBody: @unchecked Sendable { let value: [String: Any]? }
+
+    private func answer(_ sent: [String: Any]?, isOriginal: Bool) {
         let (status, object) = Self.fixture.withLock { fixture -> (Int, [String: Any]) in
             if isOriginal {
                 return (200, ["originals": [["asset_id": 1, "status": "ready", "path": fixture.original,
@@ -159,6 +170,32 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         #expect(DevelopProtocol.fixture.withLock { $0.exposures } == [1])
         #expect(notices == ["Exported 1_Latent.heic"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["1_Latent.heic", "sample.dng"])
+    }
+
+    /// The settings were once read while the save was still running, so the photo came back without its edit.
+    @Test(.enabled(if: DevelopRenderer.device != nil, "This Mac has no graphics processor for tests"))
+    func reopeningAPhotoWhileItsEditIsSavingKeepsTheEdit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LatentDevelopReopen-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = folder.appendingPathComponent("sample.dng")
+        try SampleRAW.write(to: raw)
+        let model = DevelopModel(client: try makeClient(), preferences: MemoryPreferences())
+        DevelopProtocol.fixture.withLock { $0.original = raw.path }
+        model.fitLongEdge = 640
+        model.open(try makePhoto(), next: [], dataID: "fixture")
+        try await waitUntil { model.phase == .ready }
+
+        DevelopProtocol.fixture.withLock { $0.saveDelay = 0.2; $0.originalDelay = 0.6 }
+        model.set(.exposure, to: 1)
+        model.close()
+        model.open(try makePhoto(), next: [], dataID: "fixture")
+        try await waitUntil { model.phase == .ready }
+        #expect(model.recipe.exposure == 1)
+        model.set(.exposure, to: 2)
+        #expect(await model.session?.save() == true)
+        #expect(DevelopProtocol.fixture.withLock { $0.exposures } == [1, 2])
+        model.close()
     }
 
     @Test func aPhotoThatIsNotRAWIsRefusedWithoutARequest() throws {
