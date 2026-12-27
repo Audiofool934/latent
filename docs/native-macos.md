@@ -186,10 +186,19 @@ The view replaces the preview and keeps the review bar, so ratings, flags, capti
 - **Light:** exposure, contrast, highlights, shadows, whites, and blacks.
 - **Color:** temperature, tint, vibrance, and saturation.
 - **Detail:** sharpness and noise reduction.
+- **Crop:** press C, or click the crop button, to crop and straighten.
+
+The histogram above the controls shows the edited and cropped photo, and follows a slider while it moves.
+
+In the crop tool, drag a handle to resize, or drag inside the crop to move it.
+**Shape** keeps a ratio (original, 1:1, 3:2, 4:3, 5:4, or 16:9), and the button beside it swaps width and height.
+**Straighten** turns the photo by up to 45 degrees each way, and makes the crop smaller where a corner would be empty.
+Turning the photo back restores the size.
+Return, Escape, or C closes the tool.
 
 Click a value to type it, and double-click a setting's name to reset it.
 Cmd-Z and Shift-Cmd-Z undo and redo; one slider drag is one step.
-Backslash shows the photo before the edits.
+Backslash shows the photo before the edits, with the same crop so that both pictures line up.
 Double-click the photo for 1:1, where one photo pixel covers one screen pixel.
 Escape closes the export panel first, then the view.
 
@@ -207,6 +216,13 @@ Exported files are named `<name>_Latent`, never replace an existing file, and ar
   Copies are read-only and hash-checked, an interrupted copy resumes, and the oldest copies make room within the `originals` budget (8 GiB by default).
 - One versioned recipe holds the settings.
   `DevelopRecipe.swift` and `latent/develop.py` must accept the same names and limits.
+- A crop is stored as shares of the upright photo plus an angle, so it fits every size.
+  Only a recipe with a crop is written as version 2; an older Latent refuses it instead of dropping the crop.
+- A crop without an angle keeps the photo's own pixels.
+  A turned one is resampled once, with linear filtering.
+- When a frame shows the whole finished picture, the histogram counts a small copy of that frame.
+  At 1:1 and in the crop tool it develops a small picture of its own.
+  Counting runs on another queue, at most twenty times a second, and only for the newest edit.
 
 Four macOS 27.0 behaviors shape this code, and each has a comment where it matters:
 
@@ -231,6 +247,13 @@ Measured on 2026-12-24 on the Mac mini (M6, macOS 27.0) at a 2400-pixel fitted s
 Opening a photo and drawing it took 0.8 to 1.3 seconds, the first 1:1 view 0.2 to 0.3 seconds, and a full-size HEIC export 2.1 to 3.4 seconds.
 These times cover drawing into memory, not frame pacing on screen.
 Heavy work in other apps makes them several times longer.
+
+To measure slider changes on a copy of a RAW file, with the histogram running:
+
+```sh
+swift build --package-path macos -c release --product LatentDevelopBenchmark
+"$(swift build --package-path macos -c release --show-bin-path)/LatentDevelopBenchmark" /path/to/copy.ARW 200
+```
 
 ### Stable review controls and photo info
 
@@ -471,7 +494,7 @@ Pre-change catalog and workspace backups are kept under `var/backups/navigation-
 ## Remaining scope
 
 The app does not yet bundle a Python runtime or replace the backend in Swift.
-The Develop view does not yet offer cropping, a histogram, local adjustments, retouching, or copying settings between photos.
+The Develop view does not yet offer local adjustments, retouching, or copying settings between photos.
 Cached previews and Curator results still use the camera's picture, not the edit.
 Explicit ownership of a supplied Python runtime is supported as described above.
 Grounded Curator notes (for any selected photo) and global Visual motifs are available directly in the native client alongside the existing web interface and CLI.

@@ -7,12 +7,14 @@ let package = Package(
     products: [
         .executable(name: "Latent", targets: ["LatentApp"]),
         .executable(name: "LatentBenchmark", targets: ["LatentBenchmark"]),
+        .executable(name: "LatentDevelopBenchmark", targets: ["LatentDevelopBenchmark"]),
     ],
     targets: [
         .target(name: "LatentCore"),
         .target(name: "LatentDevelop"),
         .executableTarget(name: "LatentApp", dependencies: ["LatentCore", "LatentDevelop"]),
         .executableTarget(name: "LatentBenchmark", dependencies: ["LatentCore"], path: "Tools/LatentBenchmark"),
+        .executableTarget(name: "LatentDevelopBenchmark", dependencies: ["LatentDevelop"], path: "Tools/DevelopBenchmark"),
         .testTarget(name: "LatentCoreTests", dependencies: ["LatentCore"]),
         .target(name: "SampleRAW", path: "Tests/SampleRAW"),
         .testTarget(name: "LatentDevelopTests", dependencies: ["LatentDevelop", "SampleRAW"]),

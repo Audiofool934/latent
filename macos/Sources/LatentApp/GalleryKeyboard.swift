@@ -68,7 +68,7 @@ extension LibraryModel {
         }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if developing, key == "z", event.modifierFlags.intersection([.command, .control, .option]) == .command {
-            if event.modifierFlags.contains(.shift) { develop.session?.redo() } else { develop.session?.undo() }
+            if event.modifierFlags.contains(.shift) { develop.redo() } else { develop.undo() }
             return true
         }
         guard service.isConnected,
@@ -79,11 +79,14 @@ extension LibraryModel {
         case "r": flagSelection(.reject)
         case "d": toggleDeveloping()
         case "\\" where developing: develop.comparing.toggle()
+        case "c" where developing: develop.toggleCropping()
         case "w": stepPhoto(by: -1, extending: event.modifierFlags.contains(.shift))
         case "e": stepPhoto(by: 1, extending: event.modifierFlags.contains(.shift))
         default:
             switch event.keyCode {
             case 49: togglePreview()
+            case 36 where developing && develop.cropEditor != nil,
+                 53 where developing && develop.cropEditor != nil: develop.finishCropping()
             case 36: previewSelection()
             case 53 where developing: developing = false
             case 53: guard previewPhoto != nil else { return false }; previewPhoto = nil

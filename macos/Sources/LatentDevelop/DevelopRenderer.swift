@@ -3,15 +3,23 @@ import Metal
 import QuartzCore
 import Synchronization
 
-/// What the canvas asks for: an edit, and where the whole photo sits on screen in device pixels.
+/// What the canvas asks for: an edit, and where the finished photo sits on screen in device pixels.
 public struct DevelopFrame: Equatable, Sendable {
     public var recipe: DevelopRecipe
     /// Measured from the lower-left corner of the canvas.
     public var photoFrame: CGRect
     /// The long edge of the photo when it fits the window. It sets the working size.
+    /// It stays that of the whole photo when the edit has a crop.
     public var fitLongEdge: CGFloat
+    /// Screen pixels for each photo pixel when the cropped photo fits the window. Zero without a crop.
+    public var cropScale: CGFloat
+    /// The crop tool shows the whole photo, turned about the center of `photoFrame`.
+    public var showsWholePhoto: Bool
 
-    public init(recipe: DevelopRecipe, photoFrame: CGRect, fitLongEdge: CGFloat) {
+    public init(recipe: DevelopRecipe, photoFrame: CGRect, fitLongEdge: CGFloat, cropScale: CGFloat = 0,
+                showsWholePhoto: Bool = false) {
+        self.cropScale = cropScale
+        self.showsWholePhoto = showsWholePhoto
         self.recipe = recipe
         self.photoFrame = photoFrame
         self.fitLongEdge = fitLongEdge
@@ -43,6 +51,18 @@ public final class DevelopRenderer: Sendable {
     private let gpu: DevelopGPU
     private let queue: DispatchQueue
     private let pending = Mutex<Request?>(nil)
+    private let histogramQueue = DispatchQueue(label: "io.audiofool.Latent.histogram", qos: .utility)
+    private let histogram = Mutex(HistogramWork())
+
+    /// The newest edit that has no histogram yet. An older one is dropped.
+    private struct HistogramWork {
+        var handler: (@Sendable (DevelopHistogram) -> Void)?
+        var waiting: DevelopRecipe?
+        var latest: DevelopRecipe?
+        var isRunning = false
+    }
+
+    private static let histogramLongEdge: CGFloat = 512
 
     /// Only `queue` touches the value.
     private struct Confined<Value>: @unchecked Sendable { let value: Value }
@@ -99,7 +119,7 @@ public final class DevelopRenderer: Sendable {
         try autoreleasepool {
             guard let drawable = request.layer.nextDrawable() else { return false }
             let texture = drawable.texture
-            try render(request.frame, to: texture)
+            try draw(request.frame, into: texture)
             guard let buffer = gpu.commands.makeCommandBuffer() else { throw DevelopError.graphicsUnavailable }
             buffer.present(drawable)
             buffer.commit()
@@ -107,20 +127,25 @@ public final class DevelopRenderer: Sendable {
         }
     }
 
-    func render(_ frame: DevelopFrame, to texture: any MTLTexture) throws {
+    /// Draws one frame into memory, in turn with the frames for the screen.
+    package func render(_ frame: DevelopFrame, to texture: any MTLTexture) throws {
+        try queue.sync { try draw(frame, into: texture) }
+    }
+
+    private func draw(_ frame: DevelopFrame, into texture: any MTLTexture) throws {
         let bounds = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
         photo.value.setFitLongEdge(frame.fitLongEdge)
-        let scale = frame.photoFrame.width / info.pixelSize.width
-        let image = try photo.value.image(frame.recipe, covering: scale)
-        let width = frame.photoFrame.width / image.extent.width
-        let height = frame.photoFrame.height / image.extent.height
-        // Rounding a half-pixel mismatch away keeps a 1:1 view exactly one photo pixel per screen pixel.
-        let exact = abs(width - 1) * image.extent.width < 1.5 && abs(height - 1) * image.extent.height < 1.5
-        let placed = exact
-            ? image.transformed(by: CGAffineTransform(translationX: frame.photoFrame.minX.rounded(),
-                                                      y: frame.photoFrame.minY.rounded()))
-            : image.transformed(by: CGAffineTransform(a: width, b: 0, c: 0, d: height, tx: frame.photoFrame.minX,
-                                                      ty: frame.photoFrame.minY), highQualityDownsample: true)
+        let content = frame.showsWholePhoto ? info.pixelSize : frame.recipe.pixelSize(of: info.pixelSize)
+        let image = try photo.value.image(frame.recipe, covering: frame.photoFrame.width / content.width,
+                                          cropScale: frame.cropScale)
+        let placed: CIImage
+        if frame.showsWholePhoto {
+            placed = photo.value.turned(image, by: frame.recipe.crop?.angle ?? 0, in: frame.photoFrame)
+        } else if let crop = frame.recipe.crop {
+            placed = photo.value.cropped(image, crop, to: frame.photoFrame)
+        } else {
+            placed = place(image, in: frame.photoFrame)
+        }
         let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
         destination.colorSpace = Self.displaySpace
         destination.isFlipped = true
@@ -131,6 +156,83 @@ public final class DevelopRenderer: Sendable {
         guard !visible.isEmpty else { return }
         try gpu.context.startTask(toRender: placed, from: visible, to: destination, at: visible.origin)
             .waitUntilCompleted()
+        requestHistogram(for: frame, drawnIn: texture)
+    }
+
+    private func place(_ image: CIImage, in frame: CGRect) -> CIImage {
+        let width = frame.width / image.extent.width
+        let height = frame.height / image.extent.height
+        // Rounding a half-pixel mismatch away keeps a 1:1 view exactly one photo pixel per screen pixel.
+        let exact = abs(width - 1) * image.extent.width < 1.5 && abs(height - 1) * image.extent.height < 1.5
+        return exact
+            ? image.transformed(by: CGAffineTransform(translationX: frame.minX.rounded(), y: frame.minY.rounded()))
+            : image.transformed(by: CGAffineTransform(a: width, b: 0, c: 0, d: height, tx: frame.minX, ty: frame.minY),
+                                highQualityDownsample: true)
+    }
+
+    // MARK: Histogram
+
+    /// Reports a new histogram after a drawn edit, on a background queue. Pass nil to stop.
+    public func onHistogram(_ handler: (@Sendable (DevelopHistogram) -> Void)?) {
+        histogram.withLock {
+            $0.handler = handler
+            $0.latest = nil
+            $0.waiting = nil
+        }
+    }
+
+    /// Whether the newest drawn edit still waits for its histogram.
+    var isHistogramPending: Bool { histogram.withLock { $0.isRunning || $0.waiting != nil } }
+
+    /// Runs on the drawing queue. A frame that shows the whole finished picture already holds every
+    /// pixel that counts, and shrinking it costs far less than developing the photo a second time.
+    private func requestHistogram(for frame: DevelopFrame, drawnIn texture: any MTLTexture) {
+        let isFree = histogram.withLock { work in
+            // Moving or zooming the photo does not change its histogram.
+            guard work.handler != nil, work.latest != frame.recipe else { return false }
+            work.latest = frame.recipe
+            work.waiting = frame.recipe
+            return !work.isRunning
+        }
+        guard isFree else { return }
+        let shown = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
+        if !frame.showsWholePhoto, shown.insetBy(dx: -1, dy: -1).contains(frame.photoFrame),
+           let drawn = CIImage(mtlTexture: texture, options: [.colorSpace: Self.displaySpace]) {
+            // The texture starts at the top, and the photo's edge can cover a part of a pixel.
+            let place = CGRect(x: frame.photoFrame.minX, y: shown.height - frame.photoFrame.maxY,
+                               width: frame.photoFrame.width, height: frame.photoFrame.height)
+            let inside = place.insetBy(dx: 1, dy: 1).integral.intersection(shown)
+            startHistogram { RawPhoto.reduced(drawn.cropped(to: inside), longEdge: Self.histogramLongEdge) }
+        } else {
+            // After this frame, so that only the next one can wait for it.
+            queue.async { [self] in startSeparateHistogram() }
+        }
+    }
+
+    private func startSeparateHistogram() {
+        guard let recipe = histogram.withLock({ $0.isRunning ? nil : $0.waiting }) else { return }
+        startHistogram { try photo.value.small(recipe, longEdge: Self.histogramLongEdge) }
+    }
+
+    /// Starts drawing the small picture. Waiting for it and counting happen on another queue.
+    private func startHistogram(_ image: () throws -> CIImage) {
+        let start = ContinuousClock.now
+        let handler = histogram.withLock { work in
+            work.waiting = nil
+            work.isRunning = work.handler != nil
+            return work.handler
+        }
+        guard let handler else { return }
+        let picture = autoreleasepool { try? DevelopHistogram.Picture(image(), gpu: gpu) }
+        histogramQueue.async { [self] in
+            if let result = picture?.count() { handler(result) }
+            // At most twenty a second leaves the graphics processor to the photo during a drag.
+            let rest = Duration.milliseconds(50) - start.duration(to: .now)
+            if rest > .zero { Thread.sleep(forTimeInterval: rest / .seconds(1)) }
+            histogram.withLock { $0.isRunning = false }
+            // The next frame of a drag brings its own picture. After the last one, nothing else comes.
+            queue.asyncAfter(deadline: .now() + .milliseconds(60)) { [self] in startSeparateHistogram() }
+        }
     }
 
     /// Draws the edit into memory, for tests and small pictures of an edit.
@@ -138,9 +240,10 @@ public final class DevelopRenderer: Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 continuation.resume(with: Result {
-                    let scale = min(1, longEdge / max(info.pixelSize.width, info.pixelSize.height))
-                    photo.value.setFitLongEdge(longEdge)
-                    let image = try photo.value.image(recipe, covering: scale)
+                    let size = recipe.pixelSize(of: info.pixelSize)
+                    let scale = min(1, longEdge / max(size.width, size.height))
+                    photo.value.setFitLongEdge(max(info.pixelSize.width, info.pixelSize.height) * scale)
+                    let image = try photo.value.finished(recipe, covering: scale)
                     guard let picture = gpu.context.createCGImage(image, from: image.extent.integral, format: .RGBA16,
                                                                   colorSpace: Self.displaySpace) else {
                         throw DevelopError.renderFailed("Core Image returned no picture.")
@@ -153,6 +256,7 @@ public final class DevelopRenderer: Sendable {
 
     /// Frees the decoded photo's graphics memory once no newer photo uses the context.
     public func close() {
+        onHistogram(nil)
         queue.async { [self] in
             pending.withLock { $0 = nil }
             gpu.context.clearCaches()

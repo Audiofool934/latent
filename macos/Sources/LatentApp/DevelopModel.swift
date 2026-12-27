@@ -143,6 +143,9 @@ final class DevelopModel {
     private(set) var hasDrawn = false
     var comparing = false
     var zoom: CGFloat = 1
+    /// The open crop tool.
+    private(set) var cropEditor: CropEditor?
+    private(set) var histogram: DevelopHistogram?
     /// Screen pixels for each photo pixel, reported by the canvas.
     var displayScale: CGFloat = 0
     /// The canvas size in device pixels, so the first decode already fits the window.
@@ -215,6 +218,7 @@ final class DevelopModel {
                 let renderer = try await DevelopRenderer.open(url, fitLongEdge: fitLongEdge)
                 guard !Task.isCancelled else { renderer.close(); return }
                 self.renderer = renderer
+                followHistogram(of: renderer)
                 session = resume(photo, saved: saved)
                 phase = .ready
             } catch {
@@ -251,6 +255,8 @@ final class DevelopModel {
         session = nil
         hasDrawn = false
         comparing = false
+        cropEditor = nil
+        histogram = nil
         zoom = 1
         showingExport = false
         exportError = nil
@@ -285,6 +291,14 @@ final class DevelopModel {
                 ? .downloading(done: current.bytesDone, total: current.bytesTotal) : .waiting
             try await Task.sleep(for: .milliseconds(250))
             state = try await client.originals([ids[0]]).first
+        }
+    }
+
+    private func followHistogram(of renderer: DevelopRenderer) {
+        renderer.onHistogram { [weak self, weak renderer] histogram in
+            Task { @MainActor in
+                if let self, let renderer, self.renderer === renderer { self.histogram = histogram }
+            }
         }
     }
 
@@ -329,6 +343,64 @@ final class DevelopModel {
     func resetAll() {
         guard canEdit else { return }
         session?.change(.neutral)
+        syncCropEditor()
+    }
+
+    func undo() {
+        session?.undo()
+        syncCropEditor()
+    }
+
+    func redo() {
+        session?.redo()
+        syncCropEditor()
+    }
+
+    // MARK: Crop
+
+    func toggleCropping() {
+        if cropEditor != nil { finishCropping(); return }
+        guard canEdit, let session, let renderer else { return }
+        comparing = false
+        zoom = 1
+        cropEditor = CropEditor(crop: session.recipe.crop, photo: renderer.info.pixelSize)
+    }
+
+    func finishCropping() {
+        session?.endAdjusting()
+        cropEditor = nil
+    }
+
+    func chooseCropShape(_ shape: CropShape) { changeCrop { $0.choose(shape) } }
+    func turnCropShape() { changeCrop { $0.turnShape() } }
+    func straighten(_ angle: Double) { changeCrop { $0.straighten(angle) } }
+
+    func dragCrop(_ handle: CropHandle?, from start: DevelopCrop, by distance: CGSize) {
+        changeCrop { $0.drag(handle, from: start, by: distance) }
+    }
+
+    func resetCrop() {
+        guard canEdit, let session else { return }
+        var next = session.recipe
+        next.crop = nil
+        session.change(next)
+        syncCropEditor()
+    }
+
+    private func changeCrop(_ change: (inout CropEditor) -> Void) {
+        guard canEdit, let session, var editor = cropEditor else { return }
+        change(&editor)
+        cropEditor = editor
+        comparing = false
+        var next = session.recipe
+        next.crop = editor.crop.isFull ? nil : editor.crop
+        session.change(next)
+    }
+
+    /// Undo and reset change the crop behind the open tool.
+    private func syncCropEditor() {
+        guard let editor = cropEditor, editor.crop != recipe.crop ?? .full else { return }
+        cropEditor = CropEditor(crop: recipe.crop, photo: editor.photo)
     }
 
     // MARK: Quitting

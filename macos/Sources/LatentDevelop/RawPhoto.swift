@@ -43,6 +43,9 @@ final class RawPhoto {
     private var regions: (key: RawKey, guide: CIImage)?
     private let fit: Level
     private var full: Level?
+    /// Serves a cropped photo that fits the window, which needs more detail than `fit` holds. `fit`
+    /// keeps its size, so the crop does not slow down the guide or the histogram.
+    private var close: Level?
 
     /// A RAW filter at one size, with its last output kept so tone changes reuse the decoded photo.
     private final class Level {
@@ -90,11 +93,79 @@ final class RawPhoto {
     }
 
     /// The developed photo with its lower-left corner at zero. A scale is relative to full size.
-    func image(_ recipe: DevelopRecipe, covering scale: CGFloat) throws -> CIImage {
+    /// `cropScale` is the scale at which the cropped photo fits the window, or zero without a crop.
+    func image(_ recipe: DevelopRecipe, covering scale: CGFloat, cropScale: CGFloat = 0) throws -> CIImage {
+        if recipe.crop == nil { close = nil }
         guard scale > CGFloat(fit.scale) * 1.01 else { return try grade(output(fit, recipe), recipe) }
+        if scale <= cropScale * 1.01, cropScale < 0.9 {
+            let level = try close ?? Level(filter: Self.makeFilter(url), scale: 1)
+            level.scale = Float(cropScale)
+            close = level
+            return try grade(output(level, recipe), recipe)
+        }
         let level = try full ?? Level(filter: Self.makeFilter(url), scale: 1)
         full = level
         return try grade(output(level, recipe), recipe)
+    }
+
+    /// The developed and cropped photo with its lower-left corner at zero.
+    func finished(_ recipe: DevelopRecipe, covering scale: CGFloat) throws -> CIImage {
+        let image = try image(recipe, covering: scale)
+        guard let crop = recipe.crop else { return image }
+        let size = crop.pixelSize(in: info.pixelSize), scale = min(1, scale)
+        return cropped(image, crop, to: CGRect(x: 0, y: 0, width: (size.width * scale).rounded(),
+                                               height: (size.height * scale).rounded()))
+    }
+
+    /// A small finished picture for the histogram. It is reduced before the grading step, so it costs little.
+    func small(_ recipe: DevelopRecipe, longEdge: CGFloat) throws -> CIImage {
+        let source = try output(fit, recipe)
+        let size = recipe.pixelSize(of: info.pixelSize)
+        let scale = min(CGFloat(fit.scale), longEdge / max(size.width, size.height))
+        let image = Self.reduced(source, longEdge: max(source.extent.width, source.extent.height) * scale / CGFloat(fit.scale))
+        let graded = try grade(image, recipe)
+        guard let crop = recipe.crop else { return graded }
+        return cropped(graded, crop, to: CGRect(x: 0, y: 0, width: max(1, (size.width * scale).rounded(.down)),
+                                                height: max(1, (size.height * scale).rounded(.down))))
+    }
+
+    /// A smaller copy with its lower-left corner at zero.
+    static func reduced(_ image: CIImage, longEdge: CGFloat) -> CIImage {
+        let from = image.extent, scale = min(1, longEdge / max(from.width, from.height))
+        let size = CGSize(width: max(1, (from.width * scale).rounded()), height: max(1, (from.height * scale).rounded()))
+        return image.clampedToExtent()
+            .transformed(by: CGAffineTransform(translationX: -from.minX, y: -from.minY)
+                .concatenating(CGAffineTransform(scaleX: size.width / from.width, y: size.height / from.height)),
+                         highQualityDownsample: true)
+            .cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    /// Cuts the crop out of the whole photo, at any working size, and places it in a frame.
+    func cropped(_ image: CIImage, _ crop: DevelopCrop, to frame: CGRect) -> CIImage {
+        let photo = info.pixelSize, size = crop.pixelSize(in: photo)
+        let isFullSize = image.extent.size == photo && abs(frame.width - size.width) < 1.5 && abs(frame.height - size.height) < 1.5
+        let frame = isFullSize ? CGRect(origin: CGPoint(x: frame.minX.rounded(), y: frame.minY.rounded()), size: size)
+            : CGRect(x: frame.minX.rounded(), y: frame.minY.rounded(),
+                     width: max(1, frame.width.rounded()), height: max(1, frame.height.rounded()))
+        let placed = CGAffineTransform(scaleX: photo.width / image.extent.width, y: photo.height / image.extent.height)
+            .concatenating(crop.transform(in: photo))
+            .concatenating(CGAffineTransform(scaleX: frame.width / size.width, y: frame.height / size.height))
+            .concatenating(CGAffineTransform(translationX: frame.minX, y: frame.minY))
+        // Repeating the edge pixels keeps a crop that touches the photo's edge from fading out there.
+        return image.clampedToExtent().transformed(by: placed, highQualityDownsample: true).cropped(to: frame)
+    }
+
+    /// The whole photo, turned about the center of its frame, for the crop tool.
+    func turned(_ image: CIImage, by angle: Double, in frame: CGRect) -> CIImage {
+        let placed = CGAffineTransform(translationX: -image.extent.width / 2, y: -image.extent.height / 2)
+            .concatenating(CGAffineTransform(scaleX: frame.width / image.extent.width, y: frame.height / image.extent.height))
+            .concatenating(CGAffineTransform(rotationAngle: -angle * .pi / 180))
+            .concatenating(CGAffineTransform(translationX: frame.midX, y: frame.midY))
+        // The grading step is opaque everywhere, also beside a turned photo, so a mask cuts the photo out.
+        let cut = CIFilter.sourceInCompositing()
+        cut.inputImage = image.clampedToExtent().transformed(by: placed, highQualityDownsample: true)
+        cut.backgroundImage = CIImage.white.cropped(to: image.extent).transformed(by: placed)
+        return cut.outputImage ?? image
     }
 
     private func output(_ level: Level, _ recipe: DevelopRecipe) throws -> CIImage {

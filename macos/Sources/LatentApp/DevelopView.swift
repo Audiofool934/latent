@@ -27,8 +27,12 @@ struct DevelopView: View {
                 }
                 if let renderer = develop.renderer {
                     DevelopCanvasView(develop: develop, renderer: renderer,
-                                      recipe: develop.comparing ? .neutral : develop.recipe, zoom: develop.zoom)
+                                      recipe: develop.comparing ? develop.recipe.before : develop.recipe,
+                                      zoom: develop.zoom, isCropping: develop.cropEditor != nil)
                         .opacity(develop.hasDrawn ? 1 : 0)
+                    if develop.hasDrawn, let editor = develop.cropEditor {
+                        CropOverlay(develop: develop, editor: editor)
+                    }
                 }
                 DevelopStatus(model: model, develop: develop)
             }
@@ -51,11 +55,12 @@ struct DevelopView: View {
             if let error = model.previewPagingError {
                 Text(error).foregroundStyle(.orange)
             } else if let info = develop.renderer?.info {
-                Text("\(info.engine) · \(Int(info.pixelSize.width)) × \(Int(info.pixelSize.height))")
+                let size = develop.recipe.pixelSize(of: info.pixelSize)
+                Text("\(info.engine) · \(Int(size.width)) × \(Int(size.height))")
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            if develop.renderer != nil {
+            if develop.renderer != nil, develop.cropEditor == nil {
                 Text(Double(develop.displayScale).formatted(.percent.precision(.fractionLength(0))))
                     .monospacedDigit().foregroundStyle(.secondary)
                     .accessibilityLabel("Zoom")
@@ -148,17 +153,10 @@ private struct DevelopPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             tools.padding(.horizontal, 16).padding(.vertical, 10)
+            HistogramView(develop: develop).padding(.horizontal, 16).padding(.bottom, 12)
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    section("Light", [.exposure, .contrast, .highlights, .shadows, .whites, .blacks])
-                    section("Color", [.temperature, .tint, .vibrance, .saturation]) {
-                        if develop.recipe.whiteBalance != nil {
-                            Button("As shot") { develop.resetWhiteBalance() }
-                                .buttonStyle(.borderless).font(.caption)
-                                .help("Return temperature and tint to the camera's values")
-                        }
-                    }
-                    section("Detail", [.sharpness, .noise])
+                Group {
+                    if let editor = develop.cropEditor { CropPanel(develop: develop, editor: editor) } else { sliders }
                 }
                 .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 16)
             }
@@ -169,16 +167,33 @@ private struct DevelopPanel: View {
         .accessibilityElement(children: .contain).accessibilityIdentifier("develop-panel")
     }
 
+    private var sliders: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            section("Light", [.exposure, .contrast, .highlights, .shadows, .whites, .blacks])
+            section("Color", [.temperature, .tint, .vibrance, .saturation]) {
+                if develop.recipe.whiteBalance != nil {
+                    Button("As shot") { develop.resetWhiteBalance() }
+                        .buttonStyle(.borderless).font(.caption)
+                        .help("Return temperature and tint to the camera's values")
+                }
+            }
+            section("Detail", [.sharpness, .noise])
+        }
+    }
+
     private var tools: some View {
         HStack(spacing: 2) {
-            tool("Undo", symbol: "arrow.uturn.backward", help: "Undo (⌘Z)") { develop.session?.undo() }
+            tool("Undo", symbol: "arrow.uturn.backward", help: "Undo (⌘Z)") { develop.undo() }
                 .disabled(develop.session?.undoSteps.isEmpty != false)
-            tool("Redo", symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)") { develop.session?.redo() }
+            tool("Redo", symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)") { develop.redo() }
                 .disabled(develop.session?.redoSteps.isEmpty != false)
             tool("Show before", symbol: develop.comparing ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled",
                  help: "Show the photo before your edits (\\)") { develop.comparing.toggle() }
                 .foregroundStyle(develop.comparing ? Color.accentColor : .secondary)
-                .disabled(develop.recipe.isNeutral)
+                .disabled(develop.recipe == develop.recipe.before)
+            tool("Crop", symbol: "crop", help: "Crop and straighten (C)") { develop.toggleCropping() }
+                .foregroundStyle(develop.cropEditor != nil ? Color.accentColor : .secondary)
+                .accessibilityIdentifier("develop-crop")
             tool("Reset all settings", symbol: "arrow.counterclockwise", help: "Reset all settings") { develop.resetAll() }
                 .disabled(develop.recipe.isNeutral)
             Spacer()
@@ -245,59 +260,75 @@ private struct DevelopPanel: View {
     }
 }
 
-/// A label, an editable value, and a slider that fills from its neutral point.
 private struct DevelopSlider: View {
     var develop: DevelopModel
     var setting: DevelopSetting
-    @State private var text = ""
-    @FocusState private var editing: Bool
 
-    private var value: Double { develop.value(of: setting) }
-    private var neutral: Double {
-        develop.camera.map { DevelopRecipe.neutral.value(of: setting, camera: $0) } ?? 0
+    var body: some View {
+        SettingRow(title: setting.title, identifier: "develop-\(setting.rawValue)", value: develop.value(of: setting),
+                   neutral: develop.camera.map { DevelopRecipe.neutral.value(of: setting, camera: $0) } ?? 0,
+                   isReady: develop.camera != nil,
+                   position: setting.position, valueAt: setting.value(at:), text: setting.text, number: setting.number,
+                   set: { develop.set(setting, to: $0) }, reset: { develop.reset(setting) },
+                   adjusting: { $0 ? develop.session?.beginAdjusting() : develop.session?.endAdjusting() })
     }
-    private var ready: Bool { develop.camera != nil }
+}
+
+/// A label, an editable value, and a slider that fills from its neutral point.
+struct SettingRow: View {
+    var title: String
+    var identifier: String
+    var value: Double
+    var neutral: Double
+    var isReady: Bool
+    /// Between a value and its place on the slider, 0...1.
+    var position: (Double) -> Double
+    var valueAt: (Double) -> Double
+    var text: (Double) -> String
+    var number: (String) -> Double?
+    var set: (Double) -> Void
+    var reset: () -> Void
+    var adjusting: (Bool) -> Void
+    @State private var typed = ""
+    @FocusState private var editing: Bool
 
     var body: some View {
         VStack(spacing: 1) {
             HStack {
-                Text(setting.title)
+                Text(title)
                     .foregroundStyle(value == neutral ? .secondary : .primary)
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { develop.reset(setting) }
+                    .onTapGesture(count: 2, perform: reset)
                     .help("Double-click to reset")
                 Spacer()
-                TextField(setting.title, text: $text, prompt: Text(verbatim: ""))
+                TextField(title, text: $typed, prompt: Text(verbatim: ""))
                     .textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit()
                     .foregroundStyle(value == neutral ? .secondary : .primary)
                     .frame(width: 64).focused($editing).labelsHidden()
                     // SwiftUI selects the text again after Return, which would send the next
                     // rating key into this field.
                     .onSubmit { Task { editing = false } }
-                    .accessibilityLabel("\(setting.title) value")
+                    .accessibilityLabel("\(title) value")
             }
             .font(.system(size: 12))
-            Slider(value: Binding(get: { setting.position(of: ready ? value : 0) },
-                                  set: { develop.set(setting, to: setting.value(at: $0)) }),
-                   in: 0...1, neutralValue: setting.position(of: ready ? neutral : 0)) {
-                Text(setting.title)
-            } onEditingChanged: { began in
-                if began { develop.session?.beginAdjusting() } else { develop.session?.endAdjusting() }
-            }
+            Slider(value: Binding(get: { position(isReady ? value : 0) }, set: { set(valueAt($0)) }),
+                   in: 0...1, neutralValue: position(isReady ? neutral : 0)) {
+                Text(title)
+            } onEditingChanged: { adjusting($0) }
             .labelsHidden().controlSize(.small)
-            .accessibilityLabel(setting.title).accessibilityValue(setting.text(for: value))
-            .accessibilityIdentifier("develop-\(setting.rawValue)")
+            .accessibilityLabel(title).accessibilityValue(text(value))
+            .accessibilityIdentifier(identifier)
         }
-        .contextMenu { Button("Reset \(setting.title)") { develop.reset(setting) }.disabled(value == neutral) }
-        .onChange(of: ready ? value : nil, initial: true) { _, value in
-            if !editing { text = value.map(setting.text) ?? "" }
+        .contextMenu { Button("Reset \(title)", action: reset).disabled(value == neutral) }
+        .onChange(of: isReady ? value : nil, initial: true) { _, value in
+            if !editing { typed = value.map(text) ?? "" }
         }
         .onChange(of: editing) { _, editing in if !editing { commit() } }
     }
 
     private func commit() {
-        if ready, let number = setting.number(from: text) { develop.set(setting, to: number) }
-        text = ready ? setting.text(for: value) : ""
+        if isReady, let number = number(typed) { set(number) }
+        typed = isReady ? text(value) : ""
     }
 }
 

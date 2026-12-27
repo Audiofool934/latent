@@ -8,6 +8,7 @@ struct DevelopCanvasView: NSViewRepresentable {
     var renderer: DevelopRenderer
     var recipe: DevelopRecipe
     var zoom: CGFloat
+    var isCropping: Bool
 
     func makeNSView(context: Context) -> DevelopCanvas { DevelopCanvas() }
 
@@ -15,7 +16,7 @@ struct DevelopCanvasView: NSViewRepresentable {
         view.onZoomChange = { develop.zoom = $0 }
         view.onScaleChange = { develop.displayScale = $0 }
         view.onDraw = { develop.drew($0, renderer: $1) }
-        view.configure(renderer: renderer, recipe: recipe, zoom: zoom)
+        view.configure(renderer: renderer, recipe: recipe, zoom: zoom, isCropping: isCropping)
     }
 }
 
@@ -23,8 +24,10 @@ struct DevelopCanvasView: NSViewRepresentable {
 @MainActor final class DevelopCanvas: PhotoZoomCanvas {
     private var renderer: DevelopRenderer?
     private var recipe = DevelopRecipe.neutral
-    private var lastFrame: DevelopFrame?
+    private var isCropping = false
+    private(set) var lastFrame: DevelopFrame?
     private var fitLongEdge: CGFloat = 0
+    private var cropScale: CGFloat = 0
     private var reportedScale: CGFloat = 0
     var onScaleChange: ((CGFloat) -> Void)?
     var onDraw: ((Result<Bool, any Error>, DevelopRenderer) -> Void)?
@@ -52,25 +55,37 @@ struct DevelopCanvasView: NSViewRepresentable {
 
     /// The zoom at which one photo pixel covers one screen pixel.
     var fullSizeZoom: CGFloat {
-        guard let renderer, geometry.fittedSize.width > 0 else { return 1 }
-        return max(1, renderer.info.pixelSize.width / (geometry.fittedSize.width * backingScale))
+        guard geometry.fittedSize.width > 0 else { return 1 }
+        return max(1, geometry.imageSize.width / (geometry.fittedSize.width * backingScale))
     }
 
     override var closeZoom: CGFloat { fullSizeZoom > 1.01 ? fullSizeZoom : 2 }
 
-    func configure(renderer: DevelopRenderer, recipe: DevelopRecipe, zoom: CGFloat) {
+    func configure(renderer: DevelopRenderer, recipe: DevelopRecipe, zoom: CGFloat, isCropping: Bool = false) {
+        var zoom = zoom
+        let size = isCropping ? renderer.info.pixelSize : recipe.pixelSize(of: renderer.info.pixelSize)
         if self.renderer !== renderer {
             self.renderer = renderer
             lastFrame = nil
-            start(imageSize: renderer.info.pixelSize)
+            start(imageSize: size)
+        } else if geometry.imageSize != size {
+            // Undo can change the crop in a 1:1 view, and the photo then needs another zoom to stay 1:1.
+            let wasFullSize = geometry.zoom > 1 && abs(geometry.zoom - fullSizeZoom) < 0.001 && zoom == geometry.zoom
+            start(imageSize: size)
+            if wasFullSize {
+                zoom = fullSizeZoom
+                Task { [onZoomChange, zoom] in onZoomChange?(zoom) }
+            }
         }
         self.recipe = recipe
+        self.isCropping = isCropping
         updateLimit()
         apply(zoom: zoom)
     }
 
     private func updateLimit() {
-        geometry.zoomLimit = max(PhotoPreviewGeometry.maximumZoom, fullSizeZoom * 4)
+        // The crop tool always shows the whole photo.
+        geometry.zoomLimit = isCropping ? 1 : max(PhotoPreviewGeometry.maximumZoom, fullSizeZoom * 4)
     }
 
     override func layout() {
@@ -105,14 +120,21 @@ struct DevelopCanvasView: NSViewRepresentable {
         if layer.contentsScale != scale { layer.contentsScale = scale }
         if layer.drawableSize != size { layer.drawableSize = size; lastFrame = nil }
         // Decoding at a new size is slow, so a live resize scales the size it already has.
+        let photo = renderer.info.pixelSize
         if fitLongEdge == 0 || !inLiveResize {
-            fitLongEdge = (max(geometry.fittedSize.width, geometry.fittedSize.height) * scale).rounded()
+            // This size leaves the crop out, so changing the crop does not decode the photo again.
+            let whole = min(bounds.width / photo.width, bounds.height / photo.height)
+            fitLongEdge = (max(photo.width, photo.height) * whole * scale).rounded()
+            cropScale = recipe.crop == nil ? 0 : geometry.fittedSize.width * scale / geometry.imageSize.width
         }
-        let place = geometry.imageFrame
+        let place = isCropping
+            ? CropStage(photoSize: photo, angle: recipe.crop?.angle ?? 0, viewport: bounds.size).photoFrame
+            : geometry.imageFrame
         let frame = DevelopFrame(recipe: recipe, photoFrame: CGRect(
             x: place.minX * scale, y: size.height - place.maxY * scale,
-            width: place.width * scale, height: place.height * scale), fitLongEdge: fitLongEdge)
-        let photoScale = frame.photoFrame.width / renderer.info.pixelSize.width
+            width: place.width * scale, height: place.height * scale), fitLongEdge: fitLongEdge, cropScale: isCropping ? 0 : cropScale,
+            showsWholePhoto: isCropping)
+        let photoScale = frame.photoFrame.width / geometry.imageSize.width
         if abs(photoScale - reportedScale) > 0.0001 {
             reportedScale = photoScale
             // SwiftUI state cannot change while SwiftUI is updating this view.

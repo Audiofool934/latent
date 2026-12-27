@@ -5,9 +5,11 @@ import Foundation
 /// Zero leaves an adjustment out. A missing white balance or detail value means "as the camera
 /// recorded it". The service checks the same names and limits in `latent/develop.py`.
 public struct DevelopRecipe: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
+    /// Version 2 added the crop. A recipe without one is still written as version 1, so an older
+    /// Latent opens it, and refuses a cropped one instead of dropping the crop.
+    public static let currentVersion = 2
 
-    public private(set) var version = Self.currentVersion
+    public var version: Int { crop == nil ? 1 : 2 }
     public var exposure = 0.0
     public var contrast = 0.0
     public var highlights = 0.0
@@ -19,6 +21,8 @@ public struct DevelopRecipe: Codable, Equatable, Sendable {
     public var whiteBalance: WhiteBalance?
     public var sharpness: Double?
     public var noise: Double?
+    /// Missing means the whole photo.
+    public var crop: DevelopCrop?
 
     public struct WhiteBalance: Equatable, Sendable {
         public var temperature: Double
@@ -32,11 +36,21 @@ public struct DevelopRecipe: Codable, Equatable, Sendable {
     public static let neutral = DevelopRecipe()
     public var isNeutral: Bool { self == .neutral }
 
+    /// The photo before the edits. It keeps the crop, so both pictures line up.
+    public var before: DevelopRecipe {
+        var recipe = DevelopRecipe()
+        recipe.crop = crop
+        return recipe
+    }
+
+    /// The size of the finished picture.
+    public func pixelSize(of photo: CGSize) -> CGSize { crop?.pixelSize(in: photo) ?? photo }
+
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
         case version, exposure, contrast, highlights, shadows, whites, blacks, vibrance, saturation
-        case temperature, tint, sharpness, noise
+        case temperature, tint, sharpness, noise, crop
     }
 
     private static let adjustments: [(CodingKeys, WritableKeyPath<DevelopRecipe, Double> & Sendable)] = [
@@ -47,8 +61,8 @@ public struct DevelopRecipe: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        version = try values.decode(Int.self, forKey: .version)
-        guard version == Self.currentVersion else {
+        let version = try values.decode(Int.self, forKey: .version)
+        guard (1...Self.currentVersion).contains(version) else {
             throw DecodingError.dataCorruptedError(forKey: .version, in: values,
                 debugDescription: "These develop settings need a newer version of Latent.")
         }
@@ -61,6 +75,7 @@ public struct DevelopRecipe: Codable, Equatable, Sendable {
         }
         sharpness = try values.decodeIfPresent(Double.self, forKey: .sharpness)
         noise = try values.decodeIfPresent(Double.self, forKey: .noise)
+        crop = try values.decodeIfPresent(DevelopCrop.self, forKey: .crop)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -73,6 +88,7 @@ public struct DevelopRecipe: Codable, Equatable, Sendable {
         try values.encodeIfPresent(whiteBalance?.tint, forKey: .tint)
         try values.encodeIfPresent(sharpness, forKey: .sharpness)
         try values.encodeIfPresent(noise, forKey: .noise)
+        try values.encodeIfPresent(crop, forKey: .crop)
     }
 }
 

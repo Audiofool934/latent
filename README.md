@@ -36,7 +36,7 @@ Originals stay where they are: on a local disk, an external drive, or a mounted 
   Add camera cards or folders and build previews for camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF.
   Copy originals into an archive folder with verified checksums.
 - **Develop.**
-  Edit RAW photos with Apple's RAW 9 engine in the native app: light, color, sharpness, and noise reduction, up to 1:1 and beyond.
+  Edit RAW photos with Apple's RAW 9 engine in the native app: light, color, sharpness, noise reduction, crop, and straighten, with a live histogram, up to 1:1 and beyond.
   Edits are saved as settings, the original is never changed, and full-size export writes a new 10-bit HEIC or JPEG.
 - **Editing handoff.**
   Prepare a batch for DxO PhotoLab and save finished photos next to their originals.
@@ -213,7 +213,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" scripts/test-macos.sh
 
 ## Limitations
 
-- The Develop view has no crop, local adjustments, or retouching yet, and gallery previews keep showing the camera's picture.
+- The Develop view has no local adjustments or retouching yet, and gallery previews keep showing the camera's picture.
 - Latent is not packaged or notarized, and the app depends on the checkout's Python environment.
 - Cloud archives are supported through CloudDrive2 only.
 - Most real-world archive testing used Sony ARW files; other supported RAW formats rely on ExifTool embedded JPEG preview extraction.

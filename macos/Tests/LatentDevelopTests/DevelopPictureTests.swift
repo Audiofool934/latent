@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Metal
 import SampleRAW
+import Synchronization
 import Testing
 @testable import LatentDevelop
 
@@ -81,6 +82,153 @@ struct DevelopPictureTests {
             #expect(abs(try light(full, (x * 2400 - 900) / 600, 0.5) - expected) < 6)
             #expect(abs(try light(export, x, 0.5) - expected) < 6)
         }
+    }
+
+    /// Reads the brightness of the whole photo at a place that a finished picture shows.
+    private func source(_ crop: DevelopCrop, _ photo: CGSize, _ x: Double, _ y: Double) -> CGPoint {
+        let r = crop.rectangle(in: photo), turn = -crop.angle * .pi / 180
+        let (px, py) = (r.minX + r.width * x, r.minY + r.height * y)
+        return CGPoint(x: 0.5 + (px * cos(turn) - py * sin(turn)) / photo.width, y: 0.5 + (px * sin(turn) + py * cos(turn)) / photo.height)
+    }
+
+    /// Orientation 1 is a landscape photo; 6 and 8 are the two ways to turn the camera.
+    @Test(arguments: [UInt16(1), 6, 8], [0.0, 12, -7.5]) func aCropShowsTheSamePlaceInThePreviewAndTheExport(
+        _ orientation: UInt16, _ angle: Double) async throws {
+        defer { cleanUp() }
+        try SampleRAW.write(to: raw, orientation: orientation)
+        let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { renderer.close() }
+        let photo = renderer.info.pixelSize
+        #expect(photo == (orientation == 1 ? CGSize(width: 2400, height: 1600) : CGSize(width: 1600, height: 2400)))
+        var recipe = DevelopRecipe()
+        recipe.exposure = 0.5
+        recipe.shadows = 60
+        recipe.highlights = -80
+        let whole = try await renderer.picture(recipe, longEdge: 900)
+        // Off center, so a mirrored or swapped axis cannot pass.
+        let crop = DevelopCrop(x: 0.6, y: 0.42, width: 0.55, height: 0.5, angle: angle).fitted(in: photo)
+        recipe.crop = crop
+        let size = recipe.pixelSize(of: photo)
+        #expect(size == CGSize(width: (crop.width * photo.width + 0.01).rounded(.down), height: (crop.height * photo.height + 0.01).rounded(.down)))
+
+        let scale = 900 / max(size.width, size.height)
+        let (width, height) = (Int((size.width * scale).rounded()), Int((size.height * scale).rounded()))
+        let fitted = try screen(renderer, DevelopFrame(recipe: recipe, photoFrame: CGRect(x: 0, y: 0, width: width, height: height),
+                                                       fitLongEdge: 900, cropScale: scale), width: width, height: height)
+        // The middle of the crop at 1:1.
+        let place = CGRect(x: ((400 - size.width) / 2).rounded(), y: ((400 - size.height) / 2).rounded(), width: size.width, height: size.height)
+        let full = try screen(renderer, DevelopFrame(recipe: recipe, photoFrame: place, fitLongEdge: 900, cropScale: scale), width: 400, height: 400)
+        let file = try await DevelopExport.write(raw, recipe: recipe, options: DevelopExportOptions(), name: "crop", to: folder)
+        let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+        let export = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(export.width == Int(size.width) && export.height == Int(size.height))
+
+        for (x, y) in [(0.15, 0.2), (0.85, 0.2), (0.5, 0.5), (0.2, 0.8), (0.8, 0.85)] {
+            let at = self.source(crop, photo, x, y)
+            let shown = try light(fitted, x, y)
+            #expect(abs(shown - (try light(whole, at.x, at.y))) < 9, "at \(x), \(y)")
+            #expect(abs(shown - (try light(export, x, y))) < 6, "at \(x), \(y)")
+        }
+        #expect(abs(try light(full, 0.5, 0.5) - light(fitted, 0.5, 0.5)) < 6)
+        // No corner of the export is empty.
+        for (x, y) in [(0, 0), (export.width - 4, 0), (0, export.height - 4), (export.width - 4, export.height - 4)] {
+            let corner = try #require(export.cropping(to: CGRect(x: x, y: y, width: 4, height: 4)))
+            let (cx, cy) = (Double(x == 0 ? 0.02 : 0.98), Double(y == 0 ? 0.02 : 0.98))
+            #expect(abs(try light(corner, 0.5, 0.5) - light(export, cx, cy)) < 25)
+        }
+    }
+
+    @Test func aCropThatIsNotTurnedKeepsThePhotosOwnPixels() async throws {
+        defer { cleanUp() }
+        let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { renderer.close() }
+        let whole = try await renderer.picture(.neutral, longEdge: 2400)
+        var recipe = DevelopRecipe()
+        recipe.crop = DevelopCrop(x: 0.5, y: 0.3, width: 0.25, height: 0.25)
+        let picture = try await renderer.picture(recipe, longEdge: 2400)
+        #expect(picture.width == 600 && picture.height == 400)
+        let same = try #require(whole.cropping(to: CGRect(x: 900, y: 280, width: 600, height: 400)))
+        #expect(try bytes(picture) == bytes(same))
+    }
+
+    private func bytes(_ image: CGImage) throws -> [UInt8] {
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+            bytesPerRow: image.width * 4, space: DevelopRenderer.displaySpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return Array(UnsafeRawBufferPointer(start: try #require(context.data), count: image.width * image.height * 4))
+    }
+
+    @Test func theCropToolTurnsTheWholePhotoClockwise() async throws {
+        defer { cleanUp() }
+        let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { renderer.close() }
+        var recipe = DevelopRecipe()
+        recipe.crop = DevelopCrop(x: 0.5, y: 0.5, width: 0.3, height: 0.3, angle: 45)
+        let stage = CropStage(photoSize: renderer.info.pixelSize, angle: 45, viewport: CGSize(width: 800, height: 800), inset: 0)
+        let picture = try screen(renderer, DevelopFrame(recipe: recipe, photoFrame: stage.photoFrame, fitLongEdge: 900,
+                                                        showsWholePhoto: true), width: 800, height: 800)
+        // The band along the top edge moves to the upper right, and the window's corners stay clear.
+        let toEdge = renderer.info.pixelSize.height * 0.4 * stage.scale / 2.0.squareRoot() / 800
+        #expect(try light(picture, 0.5 + toEdge, 0.5 - toEdge) > light(picture, 0.5 - toEdge, 0.5 + toEdge) + 60)
+        let pixels = try #require(picture.dataProvider?.data as Data?)
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * 800 + x) * 4 + 3] }
+        for (x, y) in [(8, 8), (791, 8), (8, 791), (791, 791), (150, 150)] { #expect(alpha(x, y) == 0) }
+        #expect(alpha(400, 400) == 255)
+    }
+
+    @Test func theHistogramFollowsTheNewestEditAndTheCrop() async throws {
+        defer { cleanUp() }
+        let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { renderer.close() }
+        let results = Mutex<[DevelopHistogram]>([])
+        renderer.onHistogram { histogram in results.withLock { $0.append(histogram) } }
+        func draw(_ recipe: DevelopRecipe) throws {
+            _ = try screen(renderer, DevelopFrame(recipe: recipe, photoFrame: CGRect(x: 0, y: 0, width: 900, height: 600),
+                                                  fitLongEdge: 900), width: 900, height: 600)
+        }
+        /// Waits until the newest edit has its histogram.
+        func settled() async throws -> DevelopHistogram {
+            let start = ContinuousClock.now
+            while renderer.isHistogramPending, start.duration(to: .now) < .seconds(20) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(!renderer.isHistogramPending)
+            return try #require(results.withLock { $0.last })
+        }
+        func mean(_ levels: [Int]) -> Double {
+            Double(levels.enumerated().reduce(0) { $0 + $1.offset * $1.element }) / Double(levels.reduce(0, +))
+        }
+        try draw(.neutral)
+        let neutral = try await settled()
+        #expect(neutral.green.reduce(0, +) == neutral.red.reduce(0, +) && neutral.green.reduce(0, +) > 100_000)
+
+        // A drag passes through many values. Most have no histogram of their own, and the last one always does.
+        results.withLock { $0 = [] }
+        var recipe = DevelopRecipe()
+        for step in 1...60 { recipe.exposure = Double(step) / 30; try draw(recipe) }
+        let bright = try await settled()
+        #expect(results.withLock { $0.count } < 40)
+        #expect(mean(bright.green) > mean(neutral.green) + 10)
+        let alone = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { alone.close() }
+        let expected = Mutex<DevelopHistogram?>(nil)
+        alone.onHistogram { histogram in expected.withLock { $0 = histogram } }
+        _ = try screen(alone, DevelopFrame(recipe: recipe, photoFrame: CGRect(x: 0, y: 0, width: 900, height: 600), fitLongEdge: 900), width: 900, height: 600)
+        while expected.withLock({ $0 }) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(abs(mean(bright.green) - mean(expected.withLock { $0 }!.green)) < 0.5)
+
+        // Only the bright band is left in this crop.
+        recipe = .neutral
+        recipe.crop = DevelopCrop(x: 0.5, y: 0.1, width: 0.5, height: 0.15)
+        try draw(recipe)
+        let band = try await settled()
+        #expect(band.green.prefix(128).reduce(0, +) == 0)
+
+        // Moving the photo is not an edit.
+        let count = results.withLock { $0.count }
+        try draw(recipe)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(results.withLock { $0.count } == count)
     }
 
     @Test func slidersMoveTheirOwnPartOfThePicture() async throws {

@@ -9,6 +9,7 @@ import Testing
 private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
     struct Fixture: Sendable {
         var exposures: [Double] = []
+        var recipes: [Data] = []
         var expected: [String?] = []
         /// The version stamp that the workspace holds.
         var stored: String?
@@ -51,6 +52,7 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
             let expected = sent["expected_updated_at"] as? String
             guard expected == fixture.stored else { return (409, ["message": "Changed somewhere else"]) }
             let recipe = sent["recipe"] as! [String: Any]
+            fixture.recipes.append(try! JSONSerialization.data(withJSONObject: recipe))
             fixture.exposures.append(recipe["exposure"] as? Double ?? 0)
             fixture.expected.append(expected)
             fixture.stored = "save-\(fixture.exposures.count)"
@@ -196,6 +198,151 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         #expect(await model.session?.save() == true)
         #expect(DevelopProtocol.fixture.withLock { $0.exposures } == [1, 2])
         model.close()
+    }
+
+    /// A photo opened from a generated RAW file, 2400 x 1600 or turned.
+    private func withOpenModel(orientation: UInt16 = 1, _ body: (DevelopModel) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LatentDevelopCrop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = folder.appendingPathComponent("sample.dng")
+        try SampleRAW.write(to: raw, orientation: orientation)
+        let model = DevelopModel(client: try makeClient(), preferences: MemoryPreferences())
+        DevelopProtocol.fixture.withLock { $0.original = raw.path }
+        model.fitLongEdge = 640
+        model.open(try makePhoto(), next: [], dataID: "fixture")
+        try await waitUntil { model.phase == .ready }
+        try await body(model)
+        model.close()
+        await model.finishWork()
+    }
+
+    @Test(.enabled(if: DevelopRenderer.device != nil, "This Mac has no graphics processor for tests"))
+    func reopeningAPhotoWhileItsCropIsSavingKeepsTheCrop() async throws {
+        try await withOpenModel { model in
+            DevelopProtocol.fixture.withLock { $0.saveDelay = 0.2; $0.originalDelay = 0.6 }
+            model.toggleCropping()
+            model.chooseCropShape(.square)
+            model.straighten(4)
+            let crop = try #require(model.recipe.crop)
+            model.close()
+            #expect(model.cropEditor == nil)
+            model.open(try makePhoto(), next: [], dataID: "fixture")
+            try await waitUntil { model.phase == .ready }
+            #expect(model.recipe.crop == crop)
+            let sent = try #require(DevelopProtocol.fixture.withLock { $0.recipes.last })
+            #expect(try JSONDecoder().decode(DevelopRecipe.self, from: sent).crop == crop)
+        }
+    }
+
+    @Test(.enabled(if: DevelopRenderer.device != nil, "This Mac has no graphics processor for tests"))
+    func undoStepsThroughTheCropWhileTheToolIsOpen() async throws {
+        try await withOpenModel { model in
+            model.set(.exposure, to: 1)
+            model.toggleCropping()
+            #expect(model.cropEditor?.shape == .original && model.recipe.crop == nil)
+            model.chooseCropShape(.square)
+            let square = try #require(model.recipe.crop)
+            // A drag is one step.
+            model.session?.beginAdjusting()
+            for distance in [-100.0, -300, -500] { model.dragCrop(CropHandle(1, 1), from: square, by: CGSize(width: distance, height: distance)) }
+            model.session?.endAdjusting()
+            #expect(model.recipe.pixelSize(of: CGSize(width: 2400, height: 1600)) == CGSize(width: 1100, height: 1100))
+            model.undo()
+            #expect(model.recipe.crop == square && model.cropEditor?.crop == square)
+            model.undo()
+            #expect(model.recipe.crop == nil && model.recipe.exposure == 1 && model.cropEditor?.shape == .original)
+            model.redo()
+            #expect(model.recipe.crop == square && model.cropEditor?.shape == .square)
+            model.resetCrop()
+            #expect(model.recipe.crop == nil && model.recipe.exposure == 1)
+            model.finishCropping()
+            #expect(model.cropEditor == nil)
+        }
+    }
+
+    /// Mouse events in a real window, on a landscape photo and on one from a turned camera.
+    @Test(.enabled(if: DevelopRenderer.device != nil, "This Mac has no graphics processor for tests"), arguments: [UInt16(1), 6])
+    func theCropToolFollowsTheMouse(_ orientation: UInt16) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LatentCropWindow-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let raw = folder.appendingPathComponent("sample.dng")
+        try SampleRAW.write(to: raw, orientation: orientation)
+        let library = LibraryModel(client: try makeClient(), preferences: MemoryPreferences(),
+                                   annotationStore: FileAnnotationDraftStore(url: folder.appendingPathComponent("drafts.json")))
+        DevelopProtocol.fixture.withLock { $0.original = raw.path }
+        let develop = library.develop
+        let view = DevelopWindow(library, size: CGSize(width: 900, height: 600))
+        defer { view.close() }
+        develop.open(try makePhoto(), next: [], dataID: "fixture")
+        try await view.waitUntil { develop.hasDrawn && develop.histogram != nil }
+        let photo = try #require(develop.renderer).info.pixelSize
+        develop.toggleCropping()
+        try await view.waitUntil { view.canvas?.lastFrame?.showsWholePhoto == true && !view.canvasTakesClicks }
+        let viewport = try #require(view.canvas).bounds.size
+        func frame() -> (CropStage, CGRect) {
+            let crop = develop.recipe.crop ?? .full
+            let stage = CropStage(photoSize: photo, angle: crop.angle, viewport: viewport)
+            return (stage, stage.frame(of: crop))
+        }
+
+        develop.chooseCropShape(.square)
+        develop.straighten(-6)
+        var (_, shown) = frame()
+        // The drag starts before the view has drawn the new angle.
+        try await view.drag(from: CGPoint(x: shown.maxX, y: shown.maxY), to: CGPoint(x: shown.maxX - 60, y: shown.maxY - 60))
+        // SwiftUI handles the events a little later on a busy Mac.
+        try await view.waitUntil { abs(frame().1.width - (shown.width - 60)) < 1 && develop.session?.undoSteps.count == 3 }
+        let corner = try #require(develop.recipe.crop)
+        #expect(corner.angle == -6 && abs(corner.ratio(in: photo) - 1) < 1e-6)
+        let (_, smaller) = frame()
+        #expect(abs(smaller.minX - shown.minX) < 1 && abs(smaller.minY - shown.minY) < 1)
+
+        shown = frame().1
+        try await view.drag(from: CGPoint(x: shown.midX, y: shown.midY), to: CGPoint(x: shown.midX + 15, y: shown.midY + 10))
+        try await view.waitUntil { abs(frame().1.midX - (shown.midX + 15)) < 1 && develop.session?.undoSteps.count == 4 }
+        let moved = try #require(develop.recipe.crop)
+        #expect(abs(moved.width - corner.width) < 1e-9 && moved != corner)
+        // Outside the crop, a drag does nothing.
+        let steps = develop.session?.undoSteps
+        try await view.drag(from: CGPoint(x: 2, y: 2), to: CGPoint(x: 60, y: 60))
+        #expect(develop.recipe.crop == moved && develop.session?.undoSteps == steps)
+
+        // 1:1 is one photo pixel for each screen pixel, also after an undo gives the crop another size.
+        develop.finishCropping()
+        try await view.waitUntil { view.canvas?.lastFrame?.showsWholePhoto == false }
+        develop.zoom = try #require(view.canvas).fullSizeZoom
+        try await view.waitUntil { abs(develop.displayScale - 1) < 0.001 }
+        develop.undo()
+        develop.undo()
+        #expect(develop.recipe.crop != corner)
+        let size = develop.recipe.pixelSize(of: photo)
+        try await view.waitUntil { view.canvas?.geometry.imageSize == size && abs(develop.displayScale - 1) < 0.001 }
+        #expect(develop.zoom > 1)
+        develop.close()
+        await develop.finishWork()
+    }
+
+    @Test func turningBackRestoresTheSizeThatTheAngleTookAway() {
+        for photo in [CGSize(width: 6000, height: 4000), CGSize(width: 4000, height: 6000)] {
+            var editor = CropEditor(crop: nil, photo: photo)
+            editor.straighten(10)
+            #expect(editor.crop.width < 0.9 && editor.shape == .original)
+            editor.straighten(0)
+            #expect(editor.crop.isFull)
+            editor.choose(.square)
+            #expect(editor.crop.pixelSize(in: photo) == CGSize(width: 4000, height: 4000))
+            editor.choose(.original)
+            #expect(editor.crop.isFull)
+            // The shape follows the way the photo stands, until it is swapped.
+            editor.choose(.sixteenNine)
+            #expect((editor.crop.ratio(in: photo) > 1) == (photo.width > photo.height))
+            let ratio = editor.crop.ratio(in: photo)
+            editor.turnShape()
+            #expect(abs(editor.crop.ratio(in: photo) * ratio - 1) < 1e-9)
+            #expect(CropEditor(crop: editor.crop, photo: photo).shape == .sixteenNine)
+        }
     }
 
     @Test func aPhotoThatIsNotRAWIsRefusedWithoutARequest() throws {

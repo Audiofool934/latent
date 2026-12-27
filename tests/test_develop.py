@@ -18,6 +18,7 @@ from latent.errors import ConfigurationError
 from latent.formats import is_derivative
 from latent.workspace import WorkspaceAsset, WorkspaceStore
 
+CROP = {"x": 0.4, "y": 0.55, "width": 0.5, "height": 0.25, "angle": -3.2}
 ASSET = WorkspaceAsset("test", "/archive/one.ARW", "fingerprint-1", "one.ARW")
 
 
@@ -40,7 +41,8 @@ def test_recipe_keeps_only_settings_that_change_the_photo() -> None:
     [
         ([], "object"),
         ({}, "newer version"),
-        ({"version": 2}, "newer version"),
+        ({"version": 3}, "newer version"),
+        ({"version": 0}, "newer version"),
         ({"version": True}, "newer version"),
         ({"version": 1, "clarity": 10}, "unknown develop setting: clarity"),
         ({"version": 1, "exposure": 5.1}, "exposure must be from -5 to 5"),
@@ -48,11 +50,49 @@ def test_recipe_keeps_only_settings_that_change_the_photo() -> None:
         ({"version": 1, "shadows": True}, "shadows must be a number"),
         ({"version": 1, "sharpness": -1}, "sharpness must be from 0 to 100"),
         ({"version": 1, "temperature": 5000}, "temperature and tint"),
+        ({"version": 1, "crop": CROP}, "unknown develop setting: crop"),
+        ({"version": 2, "crop": [0, 0, 1, 1]}, "crop must have"),
+        ({"version": 2, "crop": {"x": 0.5}}, "crop must have"),
+        ({"version": 2, "crop": {**CROP, "ratio": 1}}, "crop must have"),
+        ({"version": 2, "crop": {**CROP, "width": 0}}, "crop width must be from 0.01 to 1"),
+        ({"version": 2, "crop": {**CROP, "angle": 46}}, "crop angle must be from -45 to 45"),
+        ({"version": 2, "crop": {**CROP, "x": float("nan")}}, "crop x must be a number"),
+        ({"version": 2, "crop": {**CROP, "y": None}}, "crop y must be a number"),
     ],
 )
 def test_recipe_rejects_settings_it_cannot_reproduce(recipe: object, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         develop_recipe(recipe)
+
+
+def test_a_crop_needs_version_two_and_the_whole_photo_is_no_crop() -> None:
+    assert develop_recipe({"version": 2, "exposure": 1, "crop": CROP}) == {
+        "version": 2, "exposure": 1.0, "crop": CROP,
+    }
+    # Settings without a crop stay readable for a Latent that does not know crops.
+    whole = {"x": 0.5, "y": 0.5, "width": 1, "height": 1, "angle": 0}
+    for crop in (None, whole):
+        assert develop_recipe({"version": 2, "exposure": 1, "crop": crop}) == {
+            "version": 1, "exposure": 1.0,
+        }
+    assert "crop" in develop_recipe({"version": 2, "crop": {**whole, "angle": 0.1}})
+
+
+def test_a_crop_is_saved_reset_and_exported_with_the_other_settings(tmp_path: Path) -> None:
+    with WorkspaceStore(tmp_path / "source") as store:
+        plain = store.save_develop(ASSET, {"version": 1, "exposure": 1}, expected_updated_at=None)
+        assert plain is not None and plain["recipe"] == {"version": 1, "exposure": 1.0}
+        saved = store.save_develop(
+            ASSET, {"version": 2, "crop": CROP}, expected_updated_at=plain["updated_at"]
+        )
+        assert saved is not None and saved["recipe"] == {"version": 2, "crop": CROP}
+        payload = json.loads(json.dumps(store.export_payload()))
+        assert store.save_develop(
+            ASSET, {"version": 1}, expected_updated_at=saved["updated_at"]
+        ) is None
+    with WorkspaceStore(tmp_path / "target") as store:
+        assert store.merge_import(payload).imported == 1
+        assert store.develops() == [saved]
 
 
 def test_saved_settings_detect_a_newer_change_and_reset_removes_them(tmp_path: Path) -> None:
