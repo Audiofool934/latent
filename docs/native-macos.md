@@ -254,12 +254,21 @@ Exported files are named `<name>_Latent`, never replace an existing file, and ar
   At 1:1 and in the crop tool it develops a small picture of its own.
   Counting runs on another queue, at most twenty times a second, and only for the newest edit.
 
-Four macOS 27.0 behaviors shape this code, and each has a comment where it matters:
+- `DevelopShelf` keeps the photos that are ready to show: the open one, the next one, and up to four that were just left.
+  Decoding a RAW file takes most of a second at any size on screen, so the next photo is developed while the current one is in view.
+  Work ahead starts 150 ms after a photo opens, follows the direction of paging, and only uses an original that is already on this Mac.
+  Photos that the view skips are not decoded.
+- Each photo on the shelf keeps its fitted picture in its own graphics memory, 320 MB in total at most.
+  The shelf empties 20 seconds after the develop view closes, and at once when macOS reports low memory.
+
+Six macOS 27.0 behaviors shape this code, and each has a comment where it matters:
 
 - RAW 9 returns a green cast unless the Core Image working space is extended linear sRGB.
 - At half size or below, reading `outputImage` twice without changing a property halves the image again.
 - Setting `scaleFactor`, even to the same value, decodes the photo again, which takes seconds.
 - Core Image returns wrong values when it computes only part of the highlights and shadows guide, so the guide is always finished whole.
+- Core Image holds about two decoded RAW photos for the whole process and drops older ones, also when their output is marked as cached.
+- While Core Image decodes a RAW file, every other drawing in the same context waits, so each photo has its own context.
 
 ### Measured speed
 
@@ -274,7 +283,7 @@ Measured on 2026-12-24 on the Mac mini (M6, macOS 27.0) at a 2400-pixel fitted s
 | Noise reduction | 12-16 ms | 16-26 ms |
 | Moving the photo at 1:1 | 6-8 ms | 33-55 ms |
 
-Opening a photo and drawing it took 0.8 to 1.3 seconds, the first 1:1 view 0.2 to 0.3 seconds, and a full-size HEIC export 2.1 to 3.4 seconds.
+Opening a photo that was not developed ahead of time and drawing it took 0.8 to 1.3 seconds, the first 1:1 view 0.2 to 0.3 seconds, and a full-size HEIC export 2.1 to 3.4 seconds.
 These times cover drawing into memory, not frame pacing on screen.
 Heavy work in other apps makes them several times longer.
 
@@ -284,6 +293,22 @@ To measure slider changes on a copy of a RAW file, with the histogram running:
 swift build --package-path macos -c release --product LatentDevelopBenchmark
 "$(swift build --package-path macos -c release --show-bin-path)/LatentDevelopBenchmark" /path/to/copy.ARW 200
 ```
+
+To measure opening and paging through several files, including how smooth a drag stays while the next photo is decoded:
+
+```sh
+"$(swift build --package-path macos -c release --show-bin-path)/LatentDevelopBenchmark" --open /path/to/copy-1.ARW /path/to/copy-2.ARW /path/to/copy-3.ARW
+```
+
+Measured on 2026-12-27 on the same Mac with four files of 42 and 61 megapixels, in a debug build of the app while other builds ran:
+
+| Action | Before | After |
+| --- | ---: | ---: |
+| Page to the next RAW photo in the app, after 1.5 s on each, median | 965-1011 ms | 35-63 ms |
+| Page through several RAW photos quickly, until the last one shows | 1.3-1.9 s | 26-32 ms |
+
+The second row used photos that were still on the shelf.
+A photo that was never developed still takes one full decode.
 
 ### Stable review controls and photo info
 
@@ -421,6 +446,7 @@ Requests run asynchronously, navigation cancels obsolete work, and generation ch
 The image pipeline coalesces duplicate requests, limits local HTTP connections to six and ImageIO decode workers to four, and decodes off the main actor.
 Decoded images use an explicit 128 MiB LRU budget.
 Offscreen work is canceled, with a maximum 24-item prefetch lookahead.
+The large preview loads the photos beside it after its own, two in the direction of paging and one behind.
 The budget covers cached decoded images, not total process memory or images still retained by visible views.
 The app uses an existing larger cached preview when available and otherwise displays the contact JPEG without fetching a RAW file.
 The preview footer reports the pixels actually decoded and distinguishes contact previews from larger cached previews.
@@ -436,6 +462,21 @@ Measured on the real 25,793-photo catalog:
 | Same 24 images from the decoded cache | 0.109 ms |
 | Decoded cache after a 256-image stress pass | 133,640,192 bytes of 134,217,728 |
 | Local similarity request, first / warm | 879.9 / 222.6 ms |
+
+Whole-window measurements on 2026-12-27 with a copy of a 47,158-photo catalog, in a release build with no window on screen:
+
+| Action | Before | After |
+| --- | ---: | ---: |
+| Select the next photo with 5,000 photos in the gallery, median | 19-21 ms | 2-3 ms |
+| Load and show one more page of 250 photos, median | 71-81 ms | 18-21 ms |
+| Show the next large preview, median | 37-70 ms | 34-39 ms |
+| Scroll by 90 points, median / 95th percentile | 2.6-3.1 / 4.9-5.5 ms | 2.1-2.4 / 3.6-5.8 ms |
+
+Reproduce them against a running service that holds a copy of a library:
+
+```bash
+LATENT_BENCHMARK_URL=http://127.0.0.1:8897 scripts/test-macos.sh --filter InteractionBenchmarks
+```
 
 These are component measurements, not a frame-rate result or a cold-filesystem benchmark.
 The benchmark separately fetched the entire catalog in 21.18 seconds through 104 API pages; the application does not perform that full-catalog fetch at startup.

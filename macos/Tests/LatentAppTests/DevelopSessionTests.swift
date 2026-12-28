@@ -156,7 +156,7 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         DevelopProtocol.fixture.withLock { $0.original = raw.path }
         var notices: [String] = []
         model.notify = { notices.append($0) }
-        model.fitLongEdge = 640
+        model.canvasSize = CGSize(width: 640, height: 640)
         model.open(try makePhoto(), next: [], dataID: "fixture")
         try await waitUntil { model.phase == .ready }
         #expect(!model.isBusy)
@@ -184,7 +184,7 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         try SampleRAW.write(to: raw)
         let model = DevelopModel(client: try makeClient(), preferences: MemoryPreferences())
         DevelopProtocol.fixture.withLock { $0.original = raw.path }
-        model.fitLongEdge = 640
+        model.canvasSize = CGSize(width: 640, height: 640)
         model.open(try makePhoto(), next: [], dataID: "fixture")
         try await waitUntil { model.phase == .ready }
 
@@ -209,7 +209,7 @@ private final class DevelopProtocol: URLProtocol, @unchecked Sendable {
         try SampleRAW.write(to: raw, orientation: orientation)
         let model = DevelopModel(client: try makeClient(), preferences: MemoryPreferences())
         DevelopProtocol.fixture.withLock { $0.original = raw.path }
-        model.fitLongEdge = 640
+        model.canvasSize = CGSize(width: 640, height: 640)
         model.open(try makePhoto(), next: [], dataID: "fixture")
         try await waitUntil { model.phase == .ready }
         try await body(model)

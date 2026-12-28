@@ -441,7 +441,6 @@ extension SharedLibraryTests {
         let raw = folder.appendingPathComponent("sample.dng")
         try SampleRAW.write(to: raw)
         let model = try await makeModel { $0.original = raw.path }
-        model.develop.fitLongEdge = 640
         model.selectPhoto(1)
         try press(model, "d")
         try await settle(model) { model.develop.phase == .ready }

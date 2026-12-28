@@ -442,7 +442,7 @@ struct LibraryView: View {
 
     private func canStepPhoto(_ offset: Int) -> Bool {
         if model.previewPhoto != nil { return model.canMovePreview(by: offset) }
-        guard let id = model.selectedID, let index = model.photos.firstIndex(where: { $0.id == id }) else { return false }
+        guard let id = model.selectedID, let index = model.position(of: id) else { return false }
         return model.photos.indices.contains(index + offset)
     }
 

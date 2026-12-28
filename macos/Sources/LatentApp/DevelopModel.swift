@@ -19,7 +19,7 @@ final class DevelopSession {
     private(set) var saveState = SaveState.saved
     @ObservationIgnored private(set) var updatedAt: String?
     @ObservationIgnored private var savedRecipe: DevelopRecipe
-    @ObservationIgnored private var isAdjusting = false
+    @ObservationIgnored private(set) var isAdjusting = false
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let client: LibraryClient
     @ObservationIgnored var didSave: ((DevelopSession) -> Void)?
@@ -168,6 +168,8 @@ final class DevelopModel {
     private(set) var renderer: DevelopRenderer?
     /// The first drawn frame replaces the camera's preview.
     private(set) var hasDrawn = false
+    /// The last photo stays on screen for the moment that a photo developed ahead of time needs to appear.
+    private(set) var holdsLastPhoto = false
     var comparing = false
     var zoom: CGFloat = 1
     /// The open crop tool.
@@ -176,7 +178,7 @@ final class DevelopModel {
     /// Screen pixels for each photo pixel, reported by the canvas.
     var displayScale: CGFloat = 0
     /// The canvas size in device pixels, so the first decode already fits the window.
-    @ObservationIgnored var fitLongEdge: CGFloat = 2048
+    @ObservationIgnored var canvasSize = CGSize(width: 2048, height: 2048)
 
     var showingExport = false
     private(set) var isExporting = false
@@ -192,6 +194,13 @@ final class DevelopModel {
     /// Edits not yet saved stay here after the view moves to another photo.
     private var sessions: [Int: DevelopSession] = [:]
     @ObservationIgnored private var openTask: Task<Void, Never>?
+    @ObservationIgnored private let shelf = DevelopShelf()
+    @ObservationIgnored private var aheadTask: Task<Void, Never>?
+    /// Empties the shelf a while after the develop view closes.
+    @ObservationIgnored private var clearTask: Task<Void, Never>?
+    /// The local originals of photos that were developed.
+    @ObservationIgnored private var originals: [Int: URL] = [:]
+    @ObservationIgnored private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     @ObservationIgnored private let client: LibraryClient
     @ObservationIgnored private let preferences: UserDefaults
     @ObservationIgnored var didSave: ((Int, Bool) -> Void)?
@@ -205,7 +214,17 @@ final class DevelopModel {
         exportOptions = preferences.data(forKey: "developExportOptions")
             .flatMap { try? JSONDecoder().decode(DevelopExportOptions.self, from: $0) } ?? DevelopExportOptions()
         exportFolder = preferences.string(forKey: "developExportFolder").map { URL(fileURLWithPath: $0, isDirectory: true) }
+        memoryPressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.aheadTask?.cancel()
+                self.shelf.removeAll(except: self.renderer)
+            }
+        }
+        memoryPressure.activate()
     }
+
+    isolated deinit { memoryPressure.cancel() }
 
     var recipe: DevelopRecipe { session?.recipe ?? .neutral }
     var camera: CameraSettings? { renderer?.info.camera }
@@ -228,8 +247,11 @@ final class DevelopModel {
     /// Opens a photo and asks for the next ones ahead of time.
     func open(_ photo: Photo, next: [Photo], dataID: String?) {
         guard photo.id != self.photo?.id || phase.isFailure else { return }
+        let staysUp = hasDrawn && photo.isRAW && dataID != nil && originals[photo.id].map(shelf.isReady) == true
         leavePhoto()
+        clearTask?.cancel()
         self.photo = photo
+        if staysUp { holdLastPhoto() }
         guard photo.isRAW else { phase = .unsupported; return }
         guard let dataID else { phase = .failed("The library is not connected."); return }
         phase = .waiting
@@ -248,15 +270,55 @@ final class DevelopModel {
                 // The view may have moved to another photo, whose state must stay.
                 try Task.checkCancellation()
                 phase = .opening
-                let renderer = try await DevelopRenderer.open(url, fitLongEdge: fitLongEdge)
-                guard !Task.isCancelled else { renderer.close(); return }
+                let session = resume(photo, saved: saved)
+                let renderer = try await shelf.open(url, recipe: session.recipe, canvas: canvasSize)
+                originals[photo.id] = url
                 self.renderer = renderer
                 followHistogram(of: renderer)
-                session = resume(photo, saved: saved)
+                self.session = session
                 phase = .ready
+                developAhead(next.first(where: \.isRAW), dataID: dataID)
             } catch {
                 if !Task.isCancelled { phase = .failed(error.localizedDescription) }
             }
+        }
+    }
+
+    /// Develops the photo that probably comes next while the open one is shown. It only uses an original
+    /// that `open` has already asked for, and it never holds back the open photo.
+    private func developAhead(_ next: Photo?, dataID: String) {
+        aheadTask = Task {
+            // Paging quickly through many photos should not decode each of them.
+            try? await Task.sleep(for: .milliseconds(150))
+            if let next, !Task.isCancelled, let url = await localOriginal(next.id),
+               let saved = try? await client.develop(next.id, as: DevelopRecipe.self), saved.dataId == dataID, !Task.isCancelled {
+                let unsaved = sessions[next.id].flatMap { $0.needsSave ? $0.recipe : nil }
+                await shelf.prepare(url, recipe: unsaved ?? saved.recipe ?? .neutral, canvas: canvasSize)
+                originals[next.id] = url
+            }
+            // Other decodes can push the open photo out of the RAW engine.
+            guard !Task.isCancelled, let renderer, session?.isAdjusting == false else { return }
+            await renderer.warm()
+        }
+    }
+
+    /// Waits for a copy that already runs. Nil when there is none.
+    private func localOriginal(_ id: Int) async -> URL? {
+        while !Task.isCancelled {
+            guard let state = try? await client.originals([id]).first, state.assetId == id else { return nil }
+            if let url = state.fileURL { return url }
+            guard state.status != .failed, state.status != .missing else { return nil }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        return nil
+    }
+
+    private func holdLastPhoto() {
+        holdsLastPhoto = true
+        let id = photo?.id
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if photo?.id == id { holdsLastPhoto = false }
         }
     }
 
@@ -269,13 +331,22 @@ final class DevelopModel {
         leavePhoto()
         photo = nil
         phase = .idle
+        // Closing and opening the view again to compare is common, and should not decode again.
+        clearTask?.cancel()
+        clearTask = Task {
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled { shelf.removeAll() }
+        }
     }
 
     private func leavePhoto() {
         openTask?.cancel()
         openTask = nil
-        renderer?.close()
+        aheadTask?.cancel()
+        aheadTask = nil
+        if let renderer { shelf.leave(renderer, recipe: recipe, canvas: canvasSize) }
         renderer = nil
+        holdsLastPhoto = false
         if let session {
             session.endAdjusting()
             Task {
@@ -338,7 +409,9 @@ final class DevelopModel {
     func drew(_ result: Result<Bool, any Error>, renderer: DevelopRenderer) {
         guard renderer === self.renderer else { return }
         switch result {
-        case .success(true): if !hasDrawn { hasDrawn = true }
+        case .success(true):
+            if !hasDrawn { hasDrawn = true }
+            if holdsLastPhoto { holdsLastPhoto = false }
         case .success(false): break
         case .failure(let error): phase = .failed(error.localizedDescription)
         }
@@ -544,16 +617,20 @@ extension LibraryModel {
             develop.close()
             return
         }
-        develop.open(photo, next: photosAfter(photo), dataID: service.identity?.dataId)
+        develop.open(photo, next: upcoming(from: photo, after: develop.photo), dataID: service.identity?.dataId)
     }
 
     func retryDeveloping() {
         guard let photo = develop.photo else { return }
-        develop.retry(next: photosAfter(photo), dataID: service.identity?.dataId)
+        develop.retry(next: upcoming(from: photo), dataID: service.identity?.dataId)
     }
 
-    private func photosAfter(_ photo: Photo) -> [Photo] {
-        guard let index = photos.firstIndex(where: { $0.id == photo.id }) else { return [] }
+    /// The next photos in the direction in which the view moves.
+    private func upcoming(from photo: Photo, after last: Photo? = nil) -> [Photo] {
+        guard let index = position(of: photo.id) else { return [] }
+        if let last, photos.indices.contains(index + 1), photos[index + 1].id == last.id {
+            return photos[max(0, index - 2)..<index].reversed()
+        }
         return Array(photos[(index + 1)...].prefix(2))
     }
 }

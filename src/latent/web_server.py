@@ -910,18 +910,23 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                 with TimelapseGroups(self.server.workspace_dir) as groups:
                     allowed, badges = groups.presentation(store, ordered, group_id=group_id)
                 expanded_total = len(ordered) if group_id is None else len(allowed)
-            assets = store.library_assets(
-                allowed_asset_ids=allowed,
-                capture_date=capture_date,
-                search_query=search_query or None,
-                limit=limit,
-                offset=offset,
-            )
-            total = store.library_asset_count(
-                allowed_asset_ids=allowed,
-                capture_date=capture_date,
-                search_query=search_query or None,
-            )
+            if expanded_total is not None:
+                # The grouped list is already filtered and in order.
+                assets = store.library_assets_by_ids(allowed[offset : offset + limit])
+                total = len(allowed)
+            else:
+                assets = store.library_assets(
+                    allowed_asset_ids=allowed,
+                    capture_date=capture_date,
+                    search_query=search_query or None,
+                    limit=limit,
+                    offset=offset,
+                )
+                total = store.library_asset_count(
+                    allowed_asset_ids=allowed,
+                    capture_date=capture_date,
+                    search_query=search_query or None,
+                )
         payload = self._annotated_payloads(assets)
         for asset in payload:
             if badge := badges.get(asset["id"]):

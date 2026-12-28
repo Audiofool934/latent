@@ -18,7 +18,9 @@ final class LibraryModel {
     let service: ServiceConnection
     let preferences: UserDefaults
     var summary: LibrarySummary?
-    var photos: [Photo] = []
+    var photos: [Photo] = [] { didSet { photoIndex.invalidate() } }
+    @ObservationIgnored private var photoIndex = PhotoIndex()
+    @ObservationIgnored private let preloader = PreviewPreloader()
     var sequences: [PhotoSequence] = []
     var sequenceFolders: [SequenceFolder] = []
     var selectedSequenceFolderID: String?
@@ -107,6 +109,7 @@ final class LibraryModel {
         didSet {
             guard oldValue?.id != previewPhoto?.id else { return }
             cancelPreviewNavigation()
+            preloadPreviews(after: oldValue)
             if previewPhoto == nil {
                 developing = false
                 previewScope = nil
@@ -208,14 +211,27 @@ final class LibraryModel {
         }
         develop.notify = { [weak self] in self?.showNotice($0) }
         develop.didSave = { [weak self] id, developed in
-            guard let self, let index = photos.firstIndex(where: { $0.id == id }),
+            guard let self, let index = position(of: id),
                   (photos[index].developed ?? false) != developed else { return }
             photos[index].developed = developed
         }
     }
 
-    var selectedPhotos: [Photo] { photos.filter { selectedIDs.contains($0.id) } }
-    var selectedPhoto: Photo? { photos.first { $0.id == selectedID } }
+    /// The place of a photo in `photos`. Use it instead of a search, because views ask often.
+    func position(of id: Int) -> Int? { photoIndex.position(of: id, in: photos) }
+
+    var selectedPhotos: [Photo] { selectedIDs.compactMap(position(of:)).sorted().map { photos[$0] } }
+    var selectedPhoto: Photo? { selectedID.flatMap(position(of:)).map { photos[$0] } }
+
+    private func preloadPreviews(after last: Photo?) {
+        // Several selected photos open as a set of their own, which paging stays within.
+        let shown = previewScope?.compactMap(position(of:)).map { photos[$0] }
+        func place(_ id: Int) -> Int? { shown.map { $0.firstIndex { $0.id == id } } ?? position(of: id) }
+        guard let previewPhoto, let index = place(previewPhoto.id) else { preloader.stop(); return }
+        let backwards = last.flatMap { place($0.id) }.map { $0 > index } ?? false
+        preloader.show(previewPhoto, neighbours: PreviewPreloader.neighbours(of: index, in: shown ?? photos, backwards: backwards), client: client)
+    }
+
     var isSemanticSearch: Bool {
         switch source { case .search, .imageSearch, .similar: true; default: false }
     }
@@ -801,13 +817,13 @@ final class LibraryModel {
     func setSelection(_ ids: Set<Int>, primary: Int? = nil) {
         selectedIDs = ids
         selectedID = primary.flatMap { ids.contains($0) ? $0 : nil }
-            ?? selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? photos.first(where: { ids.contains($0.id) })?.id
+            ?? selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? ids.compactMap(position(of:)).min().map { photos[$0].id }
     }
 
     func selectPhoto(_ id: Int, extending: Bool = false, toggling: Bool = false) {
-        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = position(of: id) else { return }
         if extending, let anchor = selectionAnchor ?? selectedID,
-           let start = photos.firstIndex(where: { $0.id == anchor }) {
+           let start = position(of: anchor) {
             let range = Set(photos[min(start, index)...max(start, index)].map(\.id))
             setSelection(toggling ? selectedIDs.union(range) : range, primary: id)
             selectionAnchor = anchor
@@ -828,7 +844,7 @@ final class LibraryModel {
             if !canMovePreview(by: offset) { reportEdge(offset) } else { movePreview(by: offset) }
             return
         }
-        guard let selectedID, let index = photos.firstIndex(where: { $0.id == selectedID }) else {
+        guard let selectedID, let index = position(of: selectedID) else {
             if let photo = offset > 0 ? photos.first : photos.last { selectPhoto(photo.id) }
             return
         }
@@ -978,7 +994,7 @@ final class LibraryModel {
             if flag { result.flag = replacement.flag }
             return result
         })
-        if let previewPhoto, let updated = photos.first(where: { $0.id == previewPhoto.id }) { self.previewPhoto = updated }
+        if let previewPhoto, let updated = position(of: previewPhoto.id).map({ photos[$0] }) { self.previewPhoto = updated }
         invalidateStarredPage()
         if drained {
             if !showingSequences && reloadsAfterEdits {
@@ -1242,7 +1258,7 @@ final class LibraryModel {
         if let previewScope {
             return previewScope.firstIndex(of: id).map { previewScope.indices.contains($0 + offset) } ?? false
         }
-        guard let index = photos.firstIndex(where: { $0.id == id }) else { return false }
+        guard let index = position(of: id) else { return false }
         if photos.indices.contains(index + offset) { return true }
         guard offset == 1, index == photos.count - 1, nextOffset != nil,
               service.isConnected, !isLoading else { return false }
@@ -1253,11 +1269,11 @@ final class LibraryModel {
         guard canMovePreview(by: offset), let anchor = previewPhoto?.id else { return }
         if let previewScope {
             guard let index = previewScope.firstIndex(of: anchor),
-                  let photo = photos.first(where: { $0.id == previewScope[index + offset] }) else { return }
+                  let photo = position(of: previewScope[index + offset]).map({ photos[$0] }) else { return }
             showInPreview(photo)
             return
         }
-        guard let index = photos.firstIndex(where: { $0.id == anchor }) else { return }
+        guard let index = position(of: anchor) else { return }
         previewPagingError = nil
         if photos.indices.contains(index + offset) {
             showInPreview(photos[index + offset])
@@ -1289,7 +1305,7 @@ final class LibraryModel {
                 return
             }
             // The gallery may have changed positions while loading; resolve the anchor again.
-            guard let current = photos.firstIndex(where: { $0.id == anchor }),
+            guard let current = position(of: anchor),
                   photos.indices.contains(current + 1) else {
                 previewPagingError = nextOffset == nil
                     ? "You have reached the end of these results."
@@ -1695,9 +1711,16 @@ extension ProcessInfo {
         return dayOfMonthFormatter.string(from: date)
     }
 
+    /// Every cell asks for this twice each time it appears, and a scroll shows the same few days.
+    private static var days: [String: String] = [:]
+
     static func day(_ value: String?) -> String {
-        guard let value, let date = dayParser.date(from: value) else { return "Date unavailable" }
-        return shortFormatter.string(from: date)
+        guard let value else { return "Date unavailable" }
+        if let known = days[value] { return known }
+        guard let date = dayParser.date(from: value) else { return "Date unavailable" }
+        let text = shortFormatter.string(from: date)
+        days[value] = text
+        return text
     }
 
     static func fullDay(_ value: String) -> String {

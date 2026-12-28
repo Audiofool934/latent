@@ -197,6 +197,10 @@ class EmbeddingStore:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            -- Lets the coverage count skip the vectors, which are most of this file.
+            CREATE INDEX IF NOT EXISTS idx_embeddings_fingerprint
+            ON embeddings(job_id, fingerprint);
             """
         )
         self.connection.commit()
@@ -617,7 +621,7 @@ class EmbeddingStore:
                    COUNT(CASE WHEN j.status='succeeded'
                        AND e.fingerprint=j.fingerprint THEN 1 END) AS indexed
             FROM embedding_jobs AS j
-            LEFT JOIN embeddings AS e ON e.job_id=j.id
+            LEFT JOIN embeddings AS e INDEXED BY idx_embeddings_fingerprint ON e.job_id=j.id
             {condition}
             """,
             (stale_before,),

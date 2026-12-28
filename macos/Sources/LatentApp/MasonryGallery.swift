@@ -109,13 +109,12 @@ struct MasonryGallery: NSViewRepresentable {
                 layout.invalidateGeometry()
                 if let anchor { restore(anchor, in: collection) }
             }
-            let paths = Set(photos.enumerated().compactMap { index, photo in
-                model.selectedIDs.contains(photo.id) ? IndexPath(item: index, section: 0) : nil
-            })
+            // `photos` and the model's list are the same from here on.
+            let paths = Set(model.selectedIDs.compactMap(model.position(of:)).map { IndexPath(item: $0, section: 0) })
             if collection.selectionIndexPaths != paths { collection.selectionIndexPaths = paths }
             if selectionRequest != model.selectionRequest {
                 selectionRequest = model.selectionRequest
-                if let id = model.selectedID, let index = photos.firstIndex(where: { $0.id == id }) {
+                if let id = model.selectedID, let index = model.position(of: id) {
                     collection.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .nearestVerticalEdge)
                 }
             }
