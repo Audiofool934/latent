@@ -338,6 +338,20 @@ def test_progress_reports_speed(cloud) -> None:
     assert CHUNK_SIZE < speed < 4.5 * CHUNK_SIZE  # Two connections share the work.
 
 
+def test_the_next_file_shows_the_speed_of_the_one_before(cloud) -> None:
+    drive, cache, item, data = cloud
+    after = {**item, "id": 2, "name": "after.ARW", "remote_path": "/archive/after.ARW",
+             "fingerprint": "after"}
+    drive.files["/archive/after.ARW"] = data
+    drive.speed = 1.5 * CHUNK_SIZE
+    drive.link_wait = 0.6
+    cache.download([item, after])
+    wait_until(lambda: cache.status(after)["status"] == "downloading")
+    state, selection = cache.status(after), cache.selection()
+    assert state["bytes_done"] == 0 and state["bytes_per_second"] > 0
+    assert selection["bytes_per_second"] == state["bytes_per_second"]
+
+
 def test_a_selection_waits_for_the_photo_on_screen(cache) -> None:
     originals, sources = cache
     items = []

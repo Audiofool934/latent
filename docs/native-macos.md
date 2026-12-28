@@ -235,6 +235,8 @@ One file downloads at a time, in this order:
 3. Larger originals that start by themselves at Fit.
 
 A download that waits says what it waits for, and a running one shows its size, speed, and time left.
+A new file shows the speed of the file before until its own first part arrives.
+The finished message stays until the user closes it or opens other photos.
 A finished copy is compared with the drive's hash before it opens.
 
 Measured through the mounts on 2026-12-27, aDrive needed about 5 seconds before the first byte of a cold file, and a 41 MiB ARW took 17 to 38 seconds.

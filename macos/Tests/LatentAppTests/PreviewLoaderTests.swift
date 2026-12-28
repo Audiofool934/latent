@@ -22,6 +22,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         var files: [Int: String] = [:]
         var downloads: [Int: String] = [:]
         var hasEmbedded = false
+        var waitsForSelection = false
         var pollsUntilDownloaded = 2
         var originalPolls = 0
         var originalFailure: String?
@@ -82,6 +83,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                     let path = fixture.files[id], failure = isRequested ? fixture.originalFailure : nil
                     return ["asset_id": id, "status": path != nil ? "ready" : failure != nil ? "failed" : isRequested ? "downloading" : "missing",
                             "path": path ?? NSNull(), "error": failure ?? NSNull(), "bytes_done": 10_000_000, "bytes_total": 40_000_000,
+                            "waiting_for": fixture.waitsForSelection ? "selection" : NSNull(),
                             "embedded": fixture.hasEmbedded ? ["offset": 0, "length": 1, "orientation": 1] : NSNull()]
                 }])
             case "/api/originals/selection":
@@ -267,6 +269,15 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         #expect(loader.full == .failed("The drive is offline"))
     }
 
+    @Test func aLargePhotoSaysAtOnceThatItWaitsForTheChosenFiles() async throws {
+        CloudProtocol.fixture.withLock { $0.waitsForSelection = true }
+        let task = loadFull(try photo(1))
+        try await waitUntil { if case .downloading(let own) = loader.full { own.waitingFor == .selection } else { false } }
+        #expect(requests.isEmpty)
+        task.cancel()
+        await task.value
+    }
+
     @Test func aFailedDownloadKeepsThePreview() async throws {
         CloudProtocol.fixture.withLock { $0.originalFailure = "The drive is offline" }
         await load(try photo(1, available: true)).value
@@ -313,6 +324,15 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         #expect(DownloadText.line(try #require(download.progress)).hasPrefix("0 of 2 RAW files on this Mac"))
         try await waitUntil { download.result != nil }
         #expect(download.progress == nil && download.result == "2 RAW files are on this Mac")
+
+        // The result leaves with the photos it belongs to.
+        let model = LibraryModel(client: client, preferences: MemoryPreferences())
+        model.originalsDownload.start([1, 2], dataID: "d")
+        try await waitUntil { model.originalsDownload.result != nil }
+        model.source = .library(date: nil)
+        #expect(model.originalsDownload.result != nil)
+        model.source = .starred
+        #expect(model.originalsDownload.result == nil)
 
         CloudProtocol.fixture.withLock { $0.selectionFails = true }
         download.start([1, 2], dataID: "d")

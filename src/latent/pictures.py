@@ -75,8 +75,7 @@ class FullPictures:
         for index, record in enumerate(records):
             if self._local(record) is None:
                 item = self._download(record)
-                small = "whole" in item or item["size_bytes"] <= SMALL_DOWNLOAD_BYTES
-                soon = small or (urgent and index == 0)
+                soon = _is_small(item) or (urgent and index == 0)
                 (first if soon else later).append(item)
         self.originals.request(first, later)
 
@@ -93,7 +92,12 @@ class FullPictures:
                     "offset": embedded[0], "length": embedded[1], **picture,
                 },
             }
-        result = self.originals.status(self._download(record))
+        item = self._download(record)
+        result = self.originals.status(item)
+        if (result["status"] == "missing" and not _is_small(item)
+                and self.originals.has_selection()):
+            # It would wait, so the app can say so before it asks for the download.
+            result["waiting_for"] = "selection"
         return {
             **result, "original_is_local": False,
             "embedded": embedded and {"offset": 0, "length": embedded[1], **picture},
@@ -114,6 +118,10 @@ class FullPictures:
             "name": f"{Path(record['name']).stem}.jpg", "size_bytes": embedded[1],
             "whole": record, "offset": embedded[0],
         }
+
+
+def _is_small(item: dict[str, Any]) -> bool:
+    return "whole" in item or item["size_bytes"] <= SMALL_DOWNLOAD_BYTES
 
 
 def embedded_picture(record: dict[str, Any]) -> tuple[int, int] | None:

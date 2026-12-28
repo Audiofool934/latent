@@ -128,6 +128,11 @@ def test_chosen_raws_go_before_large_originals_that_start_by_themselves(cloud) -
     drive.link_wait = 0.3
     originals.download([items["chosen"]])
     wait_until(lambda: originals.status(items["chosen"])["status"] == "downloading")
+    # The app can say that a large photo will wait before it asks for it.
+    idle = {name: pictures.status(items[name]) for name in ("viewed", "small")}
+    assert {name: (state["status"], state["waiting_for"]) for name, state in idle.items()} == {
+        "viewed": ("missing", "selection"), "small": ("missing", None)
+    }
     pictures.request([items["viewed"]])
     waiting = pictures.status(items["viewed"])
     assert (waiting["status"], waiting["waiting_for"]) == ("queued", "selection")

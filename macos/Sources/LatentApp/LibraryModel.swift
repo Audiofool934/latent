@@ -30,7 +30,10 @@ final class LibraryModel {
     let sequenceDrag = SequenceDragSession()
     @ObservationIgnored var organizationDataID: String?
     var activeSequence: PhotoSequence?
-    var source: GallerySource = .library(date: nil)
+    var source: GallerySource = .library(date: nil) {
+        // The result belongs to the photos that were on screen. An error stays until the user closes it.
+        didSet { if source != oldValue { originalsDownload.dismissResult() } }
+    }
     var showingSequences = false
     var selectedID: Int? {
         didSet {

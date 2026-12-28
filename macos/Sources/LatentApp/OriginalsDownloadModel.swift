@@ -8,7 +8,7 @@ import SwiftUI
     /// Present while the download runs, or when it needs attention.
     private(set) var progress: OriginalsDownload?
     private(set) var errorMessage: String?
-    /// The result of the last download. It stays until the user has seen it, because a download takes minutes.
+    /// The result of the last download. It stays until the user closes it or opens other photos, because a download takes minutes.
     private(set) var result: String?
     @ObservationIgnored var arrived: (() -> Void)?
     @ObservationIgnored private let client: LibraryClient

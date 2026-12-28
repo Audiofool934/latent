@@ -197,7 +197,9 @@ import Observation
             }
             guard !wanted.isEmpty else { return }
             if !request.isUrgent {
-                if own.file == nil { full = .waiting(bytes: own.bytesTotal) }
+                if own.file == nil {
+                    full = own.waitingFor == .selection ? .downloading(own) : .waiting(bytes: own.bytesTotal)
+                }
                 let isLarge = own.file == nil && !own.isSmall
                 try await Task.sleep(until: start + (isLarge ? timing.dwell : timing.shortDwell))
             }

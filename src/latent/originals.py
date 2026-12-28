@@ -24,7 +24,8 @@ FREE_SPACE_MARGIN = 2 * GIB
 CONNECTIONS = 2
 # Waits between attempts that bring no new bytes. A chunk continues where it stopped.
 RETRY_WAITS = (1.0, 2.0, 4.0, 8.0, 15.0)
-_SPEED_SECONDS = 5.0
+# Parts of 4 MiB arrive seconds apart on a slow drive, so a shorter window jumps up and down.
+_SPEED_SECONDS = 15.0
 _COPY_FOLDER = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -125,6 +126,11 @@ class OriginalsCache:
             "waiting_for": "photo" if waiting and head and _key(head) not in waiting_keys else None,
         }
 
+    def has_selection(self) -> bool:
+        """Whether files that the user chose still have to arrive."""
+        with self._lock:
+            return bool(self._selection_queue)
+
     def local_path(self, record: dict[str, Any]) -> Path | None:
         """The finished copy, without starting one."""
         path = self._path(record)
@@ -196,6 +202,7 @@ class OriginalsCache:
             return False
 
     def _run(self) -> None:
+        speed = None
         while True:
             with self._lock:
                 record = None if self._stopped else self._head()
@@ -204,7 +211,8 @@ class OriginalsCache:
                     return
                 size = int(record["size_bytes"])
                 transfer = self._transfer = _Transfer(
-                    _key(record), size, _Partial(self._path(record), size).bytes_done()
+                    _key(record), size, _Partial(self._path(record), size).bytes_done(),
+                    speed,
                 )
             error = None
             try:
@@ -215,6 +223,7 @@ class OriginalsCache:
                 error = str(failure) or type(failure).__name__
             finally:
                 transfer.stop()
+                speed = transfer.progress()["bytes_per_second"]
             with self._lock:
                 key = transfer.key
                 asked = key in self._wanted or any(_key(r) == key for r in self._selection)
@@ -359,9 +368,11 @@ class OriginalsCache:
 class _Transfer:
     """Live progress of one copy, shared by its connections."""
 
-    def __init__(self, key: str, size: int, done: int = 0) -> None:
+    def __init__(self, key: str, size: int, done: int = 0, speed: int | None = None) -> None:
         self.key = key
         self.size = size
+        # The speed of the file before, until this one has a speed of its own.
+        self._speed = speed
         self._lock = threading.Lock()
         self._done = done
         self._waiting = 0
@@ -405,7 +416,7 @@ class _Transfer:
 
     def progress(self) -> dict[str, Any]:
         with self._lock:
-            speed = None
+            speed = self._speed
             if len(self._samples) > 1:
                 start, before = self._samples[0]
                 elapsed = time.monotonic() - start
