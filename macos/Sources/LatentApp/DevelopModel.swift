@@ -13,6 +13,9 @@ final class DevelopSession {
     private(set) var recipe: DevelopRecipe
     private(set) var undoSteps: [DevelopRecipe] = []
     private(set) var redoSteps: [DevelopRecipe] = []
+    /// When each step happened, so Undo can order them with ratings and flags.
+    private var undoStamps: [Int] = []
+    private var redoStamps: [Int] = []
     private(set) var saveState = SaveState.saved
     @ObservationIgnored private(set) var updatedAt: String?
     @ObservationIgnored private var savedRecipe: DevelopRecipe
@@ -31,36 +34,59 @@ final class DevelopSession {
     }
 
     var needsSave: Bool { recipe != savedRecipe }
+    var undoStamp: Int? { undoStamps.last }
+    var redoStamp: Int? { redoStamps.last }
+
+    private func pushUndo() {
+        undoSteps.append(recipe)
+        undoStamps.append(EditClock.next())
+        if undoSteps.count > 200 { undoSteps.removeFirst(); undoStamps.removeFirst() }
+    }
+
+    private func clearRedo() { redoSteps = []; redoStamps = [] }
+
+    /// Sets the recipe for an action that keeps its own undo, such as pasting to many photos.
+    func replace(_ next: DevelopRecipe) {
+        endAdjusting()
+        guard next != recipe else { return }
+        clearRedo()
+        recipe = next
+        scheduleSave()
+    }
 
     /// A drag is one undo step, however many values it passes through.
     func beginAdjusting() {
         guard !isAdjusting else { return }
         isAdjusting = true
-        undoSteps.append(recipe)
+        pushUndo()
     }
 
     func endAdjusting() {
         guard isAdjusting else { return }
         isAdjusting = false
-        if undoSteps.last == recipe { undoSteps.removeLast() } else { redoSteps = [] }
+        if undoSteps.last == recipe {
+            undoSteps.removeLast()
+            undoStamps.removeLast()
+        } else { clearRedo() }
         scheduleSave()
     }
 
     func change(_ next: DevelopRecipe) {
         guard next != recipe else { return }
         if !isAdjusting {
-            undoSteps.append(recipe)
-            redoSteps = []
+            pushUndo()
+            clearRedo()
         }
         recipe = next
-        if undoSteps.count > 200 { undoSteps.removeFirst(undoSteps.count - 200) }
         scheduleSave()
     }
 
     func undo() {
         endAdjusting()
         guard let previous = undoSteps.popLast() else { return }
+        undoStamps.removeLast()
         redoSteps.append(recipe)
+        redoStamps.append(EditClock.next())
         recipe = previous
         scheduleSave()
     }
@@ -68,7 +94,8 @@ final class DevelopSession {
     func redo() {
         endAdjusting()
         guard let next = redoSteps.popLast() else { return }
-        undoSteps.append(recipe)
+        redoStamps.removeLast()
+        pushUndo()
         recipe = next
         scheduleSave()
     }
@@ -183,6 +210,12 @@ final class DevelopModel {
     var recipe: DevelopRecipe { session?.recipe ?? .neutral }
     var camera: CameraSettings? { renderer?.info.camera }
     var canEdit: Bool { phase == .ready && session != nil }
+    /// The zoom that shows each photo pixel on one screen pixel, or twice the fit for a small photo.
+    var fullSizeZoom: CGFloat {
+        guard displayScale > 0 else { return 2 }
+        let full = zoom / displayScale
+        return full > 1.01 ? full : 2
+    }
     var hasUnsavedEdits: Bool { sessions.values.contains(where: \.needsSave) }
     /// Failed saves of photos that are no longer open.
     var unsavedElsewhere: [DevelopSession] {
@@ -354,6 +387,34 @@ final class DevelopModel {
     func redo() {
         session?.redo()
         syncCropEditor()
+    }
+
+    /// Changes the settings of the open photo as one undo step. The crop stays.
+    func paste(_ settings: DevelopRecipe) {
+        guard canEdit, let session else { return }
+        comparing = false
+        session.change(settings.keepingCrop(of: session.recipe))
+        syncCropEditor()
+    }
+
+    /// Saves new settings for a photo that does not have to be open. Returns what it changed.
+    func replaceSettings(of photo: Photo, dataID: String, with next: (DevelopRecipe) -> DevelopRecipe) async throws -> DevelopChange? {
+        if let kept = sessions[photo.id], kept.needsSave { await kept.save() }
+        let saved = try await client.develop(photo.id, as: DevelopRecipe.self)
+        guard saved.dataId == dataID else { throw LibraryError.server("The library connection changed.") }
+        let session = resume(photo, saved: saved)
+        let before = session.recipe
+        let after = next(before)
+        guard after != before else { return nil }
+        session.replace(after)
+        if session === self.session { syncCropEditor() }
+        guard await session.save() else {
+            // A failed save keeps the settings in the session, which offers to save again.
+            if case .failed(let message) = session.saveState { throw LibraryError.server(message) }
+            throw LibraryError.server("The settings could not be saved.")
+        }
+        prune()
+        return DevelopChange(photo: photo, before: before, after: after)
     }
 
     // MARK: Crop

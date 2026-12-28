@@ -120,10 +120,10 @@ public final class LibraryClient: Sendable {
         }
     }
 
-    public func photos(date: String?, offset: Int = 0, filters: PhotoFilters = .init(),
+    public func photos(date: String?, offset: Int = 0, limit: Int = 250, filters: PhotoFilters = .init(),
                        collapseTimelapses: Bool = false, timelapseGroup: String? = nil,
                        importID: String? = nil) async throws -> PhotoPage {
-        var query = [URLQueryItem(name: "limit", value: "250"),
+        var query = [URLQueryItem(name: "limit", value: String(limit)),
                      URLQueryItem(name: "offset", value: String(offset))]
         if let date { query.append(URLQueryItem(name: "date", value: date)) }
         query += filters.queryItems

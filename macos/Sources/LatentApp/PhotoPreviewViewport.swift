@@ -54,6 +54,20 @@ struct PhotoPreviewGeometry {
         pan(to: nextOffset)
     }
 
+    /// The spot in the photo at the center of the view, in unit coordinates.
+    var focus: CGPoint {
+        get {
+            let frame = imageFrame
+            guard frame.width > 0, frame.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+            return CGPoint(x: (viewportSize.width / 2 - frame.minX) / frame.width,
+                           y: (viewportSize.height / 2 - frame.minY) / frame.height)
+        }
+        set {
+            pan(to: CGSize(width: (0.5 - newValue.x) * fittedSize.width * zoom,
+                           height: (0.5 - newValue.y) * fittedSize.height * zoom))
+        }
+    }
+
     mutating func pan(to requested: CGSize) {
         let limitX = max(0, (fittedSize.width * zoom - viewportSize.width) / 2)
         let limitY = max(0, (fittedSize.height * zoom - viewportSize.height) / 2)
@@ -66,12 +80,46 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     var image: CGImage
     var photoID: Int
     @Binding var zoom: CGFloat
+    /// Kept between photos, so a series can be compared at the same spot.
+    @Binding var focus: CGPoint
+    var step: (Int) -> Void = { _ in }
+    var close: () -> Void = {}
+    var menu: () -> NSMenu? = { nil }
 
     func makeNSView(context: Context) -> PhotoPreviewCanvas { PhotoPreviewCanvas() }
 
     func updateNSView(_ view: PhotoPreviewCanvas, context: Context) {
-        view.configure(image: image, photoID: photoID, zoom: zoom)
+        view.configure(image: image, photoID: photoID, zoom: zoom, focus: focus)
         view.onZoomChange = { zoom = $0 }
+        view.onFocusChange = { focus = $0 }
+        view.onStep = step
+        view.onClose = close
+        view.makeMenu = menu
+    }
+}
+
+/// Turns one two-finger swipe into one step, however far the fingers move.
+struct PhotoSwipe {
+    private var travel = CGSize.zero
+    private var finished = true
+
+    mutating func step(for event: NSEvent) -> Int? {
+        guard event.type == .scrollWheel else { return nil }
+        return step(phase: event.phase, x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+    }
+
+    /// Momentum and mouse wheels have no phase, so they never page.
+    mutating func step(phase: NSEvent.Phase, x: CGFloat, y: CGFloat) -> Int? {
+        if phase == .began { travel = .zero; finished = false }
+        guard !finished, phase == .began || phase == .changed else {
+            finished = true
+            return nil
+        }
+        travel.width += x
+        travel.height += y
+        guard abs(travel.width) >= 60, abs(travel.width) > 2 * abs(travel.height) else { return nil }
+        finished = true
+        return travel.width < 0 ? 1 : -1
     }
 }
 
@@ -80,7 +128,15 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     var geometry = PhotoPreviewGeometry()
     private var dragOrigin: (point: CGPoint, offset: CGSize)?
     private var isDragging = false
+    private var swipe = PhotoSwipe()
+    private var pinch: CGFloat = 1
     var onZoomChange: ((CGFloat) -> Void)?
+    var onFocusChange: ((CGPoint) -> Void)?
+    /// Moves to the previous or next photo.
+    var onStep: ((Int) -> Void)?
+    /// Leaves the photo after a pinch that makes it smaller than the view.
+    var onClose: (() -> Void)?
+    var makeMenu: (() -> NSMenu?)?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -92,7 +148,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         layer?.masksToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        toolTip = "Pinch or Option-scroll to zoom. Drag or scroll to pan. Double-click to zoom or fit."
+        toolTip = "Pinch or Option-scroll to zoom. Drag or scroll to pan. Double-click to zoom or fit. Swipe sideways with two fingers for another photo."
         setAccessibilityHelp(toolTip)
     }
 
@@ -143,13 +199,24 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         geometry.setZoom(zoom, anchor: anchor)
         updatePresentation()
         onZoomChange?(geometry.zoom)
+        onFocusChange?(geometry.focus)
     }
 
     private func toggleZoom(at point: CGPoint) {
         setZoom(geometry.zoom > 1 ? 1 : closeZoom, anchor: point)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() ?? super.menu(for: event) }
+
     override func magnify(with event: NSEvent) {
+        // Pinching in at Fit has nothing left to shrink, so it goes back like in Photos.
+        if geometry.zoom == 1, event.magnification <= 0, let onClose {
+            if event.type == .magnify, event.phase == .began { pinch = 1 }
+            pinch *= 1 + event.magnification
+            if pinch < 0.8 { pinch = 1; onClose() }
+            return
+        }
+        pinch = 1
         setZoom(geometry.zoom * (1 + event.magnification), anchor: convert(event.locationInWindow, from: nil))
     }
 
@@ -166,7 +233,8 @@ struct PhotoPreviewViewport: NSViewRepresentable {
             geometry.pan(to: CGSize(width: geometry.offset.width + event.scrollingDeltaX * multiplier,
                                     height: geometry.offset.height + event.scrollingDeltaY * multiplier))
             redraw()
-        }
+            onFocusChange?(geometry.focus)
+        } else if let step = swipe.step(for: event) { onStep?(step) }
         // Never forward a preview scroll into the retained gallery underneath it.
     }
 
@@ -191,6 +259,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         geometry.pan(to: CGSize(width: origin.offset.width + delta.width,
                                 height: origin.offset.height + delta.height))
         redraw()
+        onFocusChange?(geometry.focus)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -212,6 +281,7 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     private var photoID: Int?
     private var sourceImage: CGImage?
     private var drawingImage: NSImage?
+    private var keptFocus: CGPoint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -221,7 +291,8 @@ struct PhotoPreviewViewport: NSViewRepresentable {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(image: CGImage, photoID: Int, zoom: CGFloat) {
+    func configure(image: CGImage, photoID: Int, zoom: CGFloat, focus: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        let isNewPhoto = self.photoID != photoID
         if self.photoID != photoID {
             self.photoID = photoID
             start(imageSize: CGSize(width: image.width, height: image.height))
@@ -231,6 +302,21 @@ struct PhotoPreviewViewport: NSViewRepresentable {
             drawingImage = NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
         }
         apply(zoom: zoom)
+        if isNewPhoto, zoom > 1 {
+            keptFocus = focus
+            geometry.focus = focus
+            redraw()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        // A new canvas gets its size after its photo.
+        if let keptFocus, geometry.viewportSize.width > 0 {
+            geometry.focus = keptFocus
+            self.keptFocus = nil
+            redraw()
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -144,6 +144,13 @@ struct PhotoReviewBar: View {
                 model.showingPhotoCaption = false
                 captionFocused = false
             }
+            .onKeyPress(.escape) {
+                caption = photo?.caption ?? ""
+                captionFocused = false
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                return .handled
+            }
+            .help("Return saves. Escape brings back the saved caption.")
             .accessibilityIdentifier("photo-caption")
     }
 
@@ -190,7 +197,7 @@ struct PhotoCaptionCard: View {
         .padding(18).frame(width: 312)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
         .task { focused = true }
-        .onKeyPress(.escape) { close(); return .handled }
+        .onKeyPress(.escape) { caption = model.selectedPhoto?.caption ?? ""; close(); return .handled }
         .accessibilityElement(children: .contain).accessibilityIdentifier("photo-caption-card")
     }
 

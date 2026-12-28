@@ -85,6 +85,12 @@ struct LibraryView: View {
             .background(GalleryKeyboard(model: model).frame(width: 0, height: 0))
             .toolbarBackground(.hidden, for: .windowToolbar)
             .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    Button { model.goBack() } label: { Label("Back", systemImage: "chevron.backward") }
+                        .disabled(!model.canGoBack).help("Go back to the previous photos (⌘[)").accessibilityIdentifier("go-back")
+                    Button { model.goForward() } label: { Label("Forward", systemImage: "chevron.forward") }
+                        .disabled(!model.canGoForward).help("Go forward (⌘])").accessibilityIdentifier("go-forward")
+                }
                 ToolbarItem(placement: .principal) { searchField.disabled(!model.service.isConnected) }
             }
             .navigationTitle("")
@@ -102,11 +108,19 @@ struct LibraryView: View {
         .task { await model.monitorTrash() }
         .task { await model.monitorImports() }
         .onChange(of: model.service.state) { _, _ in model.serviceStateChanged() }
-        .onChange(of: model.selectedID) { _, _ in
-            captionDraft = model.selectedPhoto?.caption ?? ""
+        .onChange(of: model.selectedPhoto) { previous, photo in
+            guard previous?.id != photo?.id else {
+                // An undo or a save elsewhere changes the text, unless the person is typing here.
+                if captionDraft == previous?.caption ?? "" { captionDraft = photo?.caption ?? "" }
+                return
+            }
+            // Text typed for a photo is saved when the person moves on without pressing Return.
+            if let previous { model.saveCaption(captionDraft, for: previous) }
+            captionDraft = photo?.caption ?? ""
             model.showingPhotoCaption = false
         }
         .sheet(isPresented: $model.showingEditing) { EditingView(model: model) }
+        .sheet(isPresented: $model.showingShortcuts) { ShortcutsView() }
         .sheet(isPresented: $model.showingTrash) { PhotoTrashView(model: model) }
         .confirmationDialog("Move \(model.trashSelection?.photos.count ?? 0) photos to Latent Trash?", isPresented: Binding(
             get: { model.trashSelection != nil }, set: { if !$0 { model.trashSelection = nil } }
@@ -437,6 +451,9 @@ struct LibraryView: View {
     private var gallery: some View {
         ZStack {
             MasonryGallery(model: model)
+                .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("sequence-organization")).origin } action: {
+                    model.sequenceDrag.galleryOrigin = $0
+                }
             if model.photos.isEmpty && !model.service.isConnected {
                 if model.service.isConnecting {
                     ProgressView("Opening your library…").controlSize(.regular)

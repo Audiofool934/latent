@@ -60,6 +60,8 @@ extension LibraryModel {
     }
 
     func closeTimelapse() {
+        // Going back also restores the position among the photos.
+        if backPlaces.last?.view == .photos(timelapseReturnSource, timelapseReturnFilters) { goBack(); return }
         navigate(to: timelapseReturnSource, filters: timelapseReturnFilters)
     }
 }

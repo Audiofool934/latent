@@ -253,6 +253,7 @@ struct CropPanel: View {
                        valueAt: { DevelopCrop.angleRange.lowerBound + $0 * 90 },
                        text: { String(format: $0 == 0 ? "%.1f°" : "%+.1f°", $0) },
                        number: { DevelopSetting.exposure.number(from: $0.replacingOccurrences(of: "°", with: "")) },
+                       step: 0.1,
                        set: { develop.straighten($0) }, reset: { develop.straighten(0) },
                        adjusting: { $0 ? develop.session?.beginAdjusting() : develop.session?.endAdjusting() })
             HStack {

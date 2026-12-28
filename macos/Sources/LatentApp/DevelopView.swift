@@ -28,7 +28,9 @@ struct DevelopView: View {
                 if let renderer = develop.renderer {
                     DevelopCanvasView(develop: develop, renderer: renderer,
                                       recipe: develop.comparing ? develop.recipe.before : develop.recipe,
-                                      zoom: develop.zoom, isCropping: develop.cropEditor != nil)
+                                      zoom: develop.zoom, isCropping: develop.cropEditor != nil,
+                                      step: { model.stepPhoto(by: $0) }, close: { model.developing = false },
+                                      menu: { PhotoMenu.make(for: model) })
                         .opacity(develop.hasDrawn ? 1 : 0)
                     if develop.hasDrawn, let editor = develop.cropEditor {
                         CropOverlay(develop: develop, editor: editor)
@@ -268,7 +270,7 @@ private struct DevelopSlider: View {
         SettingRow(title: setting.title, identifier: "develop-\(setting.rawValue)", value: develop.value(of: setting),
                    neutral: develop.camera.map { DevelopRecipe.neutral.value(of: setting, camera: $0) } ?? 0,
                    isReady: develop.camera != nil,
-                   position: setting.position, valueAt: setting.value(at:), text: setting.text, number: setting.number,
+                   position: setting.position, valueAt: setting.value(at:), text: setting.text, number: setting.number, step: setting.step,
                    set: { develop.set(setting, to: $0) }, reset: { develop.reset(setting) },
                    adjusting: { $0 ? develop.session?.beginAdjusting() : develop.session?.endAdjusting() })
     }
@@ -286,6 +288,7 @@ struct SettingRow: View {
     var valueAt: (Double) -> Double
     var text: (Double) -> String
     var number: (String) -> Double?
+    var step: Double
     var set: (Double) -> Void
     var reset: () -> Void
     var adjusting: (Bool) -> Void
@@ -308,6 +311,16 @@ struct SettingRow: View {
                     // SwiftUI selects the text again after Return, which would send the next
                     // rating key into this field.
                     .onSubmit { Task { editing = false } }
+                    .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                        nudge(press.key == .upArrow ? 1 : -1, large: press.modifiers.contains(.shift))
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        typed = isReady ? text(value) : ""
+                        editing = false
+                        return .handled
+                    }
+                    .help("Press ↑ or ↓ to change the value, with Shift for larger steps")
                     .accessibilityLabel("\(title) value")
             }
             .font(.system(size: 12))
@@ -326,8 +339,19 @@ struct SettingRow: View {
         .onChange(of: editing) { _, editing in if !editing { commit() } }
     }
 
+    private func nudge(_ direction: Double, large: Bool) {
+        guard isReady else { return }
+        // All steps until the field loses focus are one undo step, like a slider drag.
+        adjusting(true)
+        let next = (number(typed) ?? value) + direction * step * (large ? 10 : 1)
+        set(next)
+        // The model limits the value, so the field shows the result and not the request.
+        Task { typed = text(value) }
+    }
+
     private func commit() {
         if isReady, let number = number(typed) { set(number) }
+        adjusting(false)
         typed = isReady ? text(value) : ""
     }
 }

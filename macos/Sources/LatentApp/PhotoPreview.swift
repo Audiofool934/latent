@@ -7,7 +7,6 @@ struct PhotoPreview: View {
     @State private var image: CGImage?
     @State private var imagePhotoID: Int?
     @State private var errorMessage: String?
-    @State private var zoom: CGFloat = 1
 
     func canMove(by offset: Int) -> Bool { model.canMovePreview(by: offset) }
     func move(by offset: Int) { model.movePreview(by: offset) }
@@ -16,7 +15,10 @@ struct PhotoPreview: View {
         ZStack {
             Color(nsColor: GalleryAppearance.canvas)
             if let image, let photo = model.previewPhoto, imagePhotoID == photo.id {
-                PhotoPreviewViewport(image: image, photoID: photo.id, zoom: $zoom)
+                PhotoPreviewViewport(image: image, photoID: photo.id, zoom: $model.previewZoom,
+                                     focus: Binding(get: { model.previewFocus }, set: { model.previewFocus = $0 }),
+                                     step: { model.stepPhoto(by: $0) }, close: { model.previewPhoto = nil },
+                                     menu: { PhotoMenu.make(for: model) })
                     .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 28)
             } else if let errorMessage {
                 ContentUnavailableView("Preview unavailable", systemImage: "photo", description: Text(errorMessage))
@@ -50,7 +52,6 @@ struct PhotoPreview: View {
             image = nil
             imagePhotoID = nil
             errorMessage = nil
-            zoom = 1
             guard let photo = model.previewPhoto else { return }
             do {
                 let url = try model.client.mediaURL(photo.previewUrl)
@@ -64,20 +65,22 @@ struct PhotoPreview: View {
         }
     }
 
+    private var zoom: CGFloat { model.previewZoom }
+
     private var zoomControls: some View {
         HStack(spacing: 8) {
-            Button { zoom = max(1, zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
+            Button { model.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
                 .disabled(zoom <= 1).accessibilityLabel("Zoom out")
-                .help("Zoom out")
+                .help("Zoom out (⌘-)")
             Text(zoom == 1 ? "Fit" : String(format: "%.1f×", zoom))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 32)
                 .accessibilityLabel("Zoom relative to fit")
-            Button { zoom = min(PhotoPreviewGeometry.maximumZoom, zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
+            Button { model.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
                 .disabled(zoom >= PhotoPreviewGeometry.maximumZoom).accessibilityLabel("Zoom in")
                 .help("Zoom in. Pinch or Option-scroll over the photo to zoom around the pointer.")
-            Button("Fit") { zoom = 1 }
+            Button("Fit") { model.zoomToFit() }
                 .disabled(zoom <= 1).accessibilityLabel("Fit photo to window")
-                .help("Fit the whole photo in the preview")
+                .help("Fit the whole photo in the preview (Z)")
         }
         .buttonStyle(.borderless).controlSize(.small)
         .accessibilityIdentifier("photo-preview-zoom-controls")

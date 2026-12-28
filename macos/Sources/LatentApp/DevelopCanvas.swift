@@ -9,6 +9,9 @@ struct DevelopCanvasView: NSViewRepresentable {
     var recipe: DevelopRecipe
     var zoom: CGFloat
     var isCropping: Bool
+    var step: (Int) -> Void = { _ in }
+    var close: () -> Void = {}
+    var menu: () -> NSMenu? = { nil }
 
     func makeNSView(context: Context) -> DevelopCanvas { DevelopCanvas() }
 
@@ -16,6 +19,10 @@ struct DevelopCanvasView: NSViewRepresentable {
         view.onZoomChange = { develop.zoom = $0 }
         view.onScaleChange = { develop.displayScale = $0 }
         view.onDraw = { develop.drew($0, renderer: $1) }
+        // The crop tool has its own drags, and leaving it must be a choice.
+        view.onStep = isCropping ? nil : step
+        view.onClose = isCropping ? nil : close
+        view.makeMenu = isCropping ? nil : menu
         view.configure(renderer: renderer, recipe: recipe, zoom: zoom, isCropping: isCropping)
     }
 }

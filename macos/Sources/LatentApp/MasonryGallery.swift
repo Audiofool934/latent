@@ -41,6 +41,7 @@ struct MasonryGallery: NSViewRepresentable {
         collection.selectPhoto = { [weak coordinator = context.coordinator] path, modifiers, clicks in
             coordinator?.selectPhoto(at: path, modifiers: modifiers, clicks: clicks)
         }
+        collection.input = context.coordinator
         scrollView.documentView = collection
         context.coordinator.collection = collection
         context.coordinator.update(model)
@@ -57,7 +58,7 @@ struct MasonryGallery: NSViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate,
-                                         NSCollectionViewPrefetching {
+                                         NSCollectionViewPrefetching, GalleryLayoutSource, PhotoCollectionInput {
         var model: LibraryModel
         let layout = PhotoLayout()
         weak var collection: PhotoCollectionView?
@@ -70,6 +71,7 @@ struct MasonryGallery: NSViewRepresentable {
 
         func update(_ model: LibraryModel) {
             self.model = model
+            model.galleryLayout = self
             guard let collection else { return }
             let isNewDataset = datasetID != model.datasetID
             let changed = photos != model.photos
@@ -102,8 +104,10 @@ struct MasonryGallery: NSViewRepresentable {
                     collection.enclosingScrollView?.reflectScrolledClipView(collection.enclosingScrollView!.contentView)
                 }
             } else if changedSize {
+                let anchor = visibleAnchor(in: collection)
                 layout.minimumColumnWidth = model.minimumColumnWidth
                 layout.invalidateGeometry()
+                if let anchor { restore(anchor, in: collection) }
             }
             let paths = Set(photos.enumerated().compactMap { index, photo in
                 model.selectedIDs.contains(photo.id) ? IndexPath(item: index, section: 0) : nil
@@ -196,6 +200,81 @@ struct MasonryGallery: NSViewRepresentable {
             prefetch.removeAll()
         }
 
+        // MARK: Staying in place
+
+        /// A photo and how far its middle is from the top of the view.
+        private func visibleAnchor(in collection: NSCollectionView) -> (index: Int, distance: CGFloat)? {
+            guard let geometry = layout.geometry else { return nil }
+            let visible = collection.visibleRect
+            func distance(_ index: Int) -> CGFloat { geometry.placements[index].frame.midY - visible.minY }
+            if let id = model.selectedID, let index = photos.firstIndex(where: { $0.id == id }),
+               geometry.placements.indices.contains(index), geometry.placements[index].frame.intersects(visible) {
+                return (index, distance(index))
+            }
+            return geometry.indexes(intersecting: visible).min { abs(distance($0) - visible.height / 2) < abs(distance($1) - visible.height / 2) }
+                .map { ($0, distance($0)) }
+        }
+
+        private func restore(_ anchor: (index: Int, distance: CGFloat), in collection: NSCollectionView) {
+            collection.layoutSubtreeIfNeeded()
+            guard let scroll = collection.enclosingScrollView, let geometry = layout.geometry,
+                  geometry.placements.indices.contains(anchor.index) else { return }
+            let limit = max(0, geometry.contentSize.height - scroll.contentView.bounds.height)
+            let y = min(limit, max(0, geometry.placements[anchor.index].frame.midY - anchor.distance))
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+
+        // MARK: Moving by position
+
+        func photo(above: Bool, from id: Int) -> Int? {
+            guard let (geometry, index) = place(of: id) else { return nil }
+            let column = geometry.columns[geometry.placements[index].column]
+            guard let position = column.firstIndex(of: index), column.indices.contains(position + (above ? -1 : 1)) else { return nil }
+            return photos[column[position + (above ? -1 : 1)]].id
+        }
+
+        func photo(pageUp: Bool, from id: Int) -> Int? {
+            guard let (geometry, index) = place(of: id), let height = collection?.visibleRect.height else { return nil }
+            let target = geometry.placements[index].frame.midY + (pageUp ? -height : height)
+            let next = geometry.columns[geometry.placements[index].column].min {
+                abs(geometry.placements[$0].frame.midY - target) < abs(geometry.placements[$1].frame.midY - target)
+            }
+            return next.map { photos[$0].id }
+        }
+
+        private func place(of id: Int) -> (MasonryGeometry, Int)? {
+            guard let geometry = layout.geometry, let index = photos.firstIndex(where: { $0.id == id }),
+                  geometry.placements.count == photos.count else { return nil }
+            return (geometry, index)
+        }
+
+        // MARK: Mouse and trackpad
+
+        func isPartOfSelection(_ path: IndexPath) -> Bool {
+            photos.indices.contains(path.item) && model.selectedIDs.count > 1 && model.selectedIDs.contains(photos[path.item].id)
+        }
+
+        func menu(at path: IndexPath) -> NSMenu? {
+            guard photos.indices.contains(path.item) else { return nil }
+            // Like in Finder, the menu acts on the whole selection only when it opens on a selected photo.
+            if !model.selectedIDs.contains(photos[path.item].id) {
+                model.selectPhoto(photos[path.item].id)
+                update(model)
+            }
+            return PhotoMenu.make(for: model)
+        }
+
+        func magnify(by amount: CGFloat) { model.resizeThumbnails(to: model.minimumColumnWidth * (1 + amount)) }
+
+        func dragPhotos(to point: CGPoint) {
+            guard model.workspaceWritable, let dataID = model.service.identity?.dataId, !model.selectedPhotos.isEmpty else { return }
+            model.sequenceDrag.update(photos: model.selectedPhotos, dataID: dataID, location: point, model: model)
+        }
+
+        var isDraggingPhotos: Bool { !model.sequenceDrag.photos.isEmpty }
+        func dropPhotos() { model.sequenceDrag.finishPhotos(model: model) }
+
         func selectPhoto(at path: IndexPath, modifiers: NSEvent.ModifierFlags, clicks: Int) {
             guard photos.indices.contains(path.item) else { return }
             model.selectPhoto(photos[path.item].id, extending: modifiers.contains(.shift),
@@ -261,14 +340,67 @@ struct MasonryGallery: NSViewRepresentable {
     }
 }
 
+@MainActor protocol PhotoCollectionInput: AnyObject {
+    func isPartOfSelection(_ path: IndexPath) -> Bool
+    func menu(at path: IndexPath) -> NSMenu?
+    func magnify(by amount: CGFloat)
+    /// The point is relative to the scroll view, from its top left.
+    func dragPhotos(to point: CGPoint)
+    var isDraggingPhotos: Bool { get }
+    func dropPhotos()
+}
+
 @MainActor final class PhotoCollectionView: NSCollectionView {
     var selectPhoto: ((IndexPath, NSEvent.ModifierFlags, Int) -> Void)?
+    weak var input: (any PhotoCollectionInput)?
+    private var pressed: (path: IndexPath, point: CGPoint)?
+    private var dragging = false
+    /// A press on one of several selected photos can start a drag, so it selects only when it ends as a click.
+    private var selectsOnRelease = false
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return super.menu(for: event) }
+        window?.makeFirstResponder(self)
+        return input?.menu(at: path)
+    }
+
+    override func magnify(with event: NSEvent) { input?.magnify(by: event.magnification) }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressed, let scroll = enclosingScrollView else { super.mouseDragged(with: event); return }
+        let point = event.locationInWindow
+        if !dragging {
+            guard hypot(point.x - pressed.point.x, point.y - pressed.point.y) >= 6 else { return }
+            dragging = true
+        } else if input?.isDraggingPhotos != true {
+            // Escape ended this drag, and moving further must not start it again.
+            return
+        }
+        let local = scroll.convert(point, from: nil)
+        input?.dragPhotos(to: CGPoint(x: local.x, y: scroll.isFlipped ? local.y : scroll.bounds.height - local.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let pressed else { super.mouseUp(with: event); return }
+        self.pressed = nil
+        if dragging { input?.dropPhotos() }
+        else if selectsOnRelease { selectPhoto?(pressed.path, [], 1) }
+        dragging = false
+        selectsOnRelease = false
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else {
+            pressed = nil
             super.mouseDown(with: event)
             return
         }
         window?.makeFirstResponder(self)
+        pressed = (path, event.locationInWindow)
+        dragging = false
+        selectsOnRelease = event.clickCount == 1 && event.modifierFlags.isDisjoint(with: [.shift, .command])
+            && input?.isPartOfSelection(path) == true
+        if selectsOnRelease { return }
         selectPhoto?(path, event.modifierFlags, event.clickCount)
     }
 }
