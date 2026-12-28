@@ -10,6 +10,7 @@ enum GradingKernels {
         let square: CIColorKernel
         let guideCoefficients: CIColorKernel
         let grade: CIColorKernel
+        let edgeMask: CIColorKernel
     }
 
     /// Compiling from source needs no separate Metal build step in SwiftPM. It runs once.
@@ -22,7 +23,8 @@ enum GradingKernels {
             return kernel
         }
         return Set(logLuma: try kernel("latentLogLuma"), square: try kernel("latentSquare"),
-                   guideCoefficients: try kernel("latentGuideCoefficients"), grade: try kernel("latentGrade"))
+                   guideCoefficients: try kernel("latentGuideCoefficients"), grade: try kernel("latentGrade"),
+                   edgeMask: try kernel("latentEdgeMask"))
     }
 
     private static let source = """
@@ -59,6 +61,11 @@ enum GradingKernels {
         float variance = max(mean.g - mean.r * mean.r, 0.0);
         float a = variance / (variance + 0.35);
         return float4(a, mean.r * (1.0 - a), 0.0, 1.0);
+    }
+
+    // The screen's ten-bit format keeps only four levels of alpha.
+    [[stitchable]] float4 latentEdgeMask(coreimage::sample_t s) {
+        return float4(round(saturate(s.a) * 3.0) / 3.0);
     }
 
     // Matches the highlight roll-off Apple applies to its standard-range output.

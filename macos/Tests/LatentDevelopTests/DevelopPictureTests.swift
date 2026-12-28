@@ -176,6 +176,37 @@ struct DevelopPictureTests {
         #expect(alpha(400, 400) == 255)
     }
 
+    /// The screen's format has two bits of alpha. A pixel brighter than its alpha would glow along the turned edge.
+    @Test func theTurnedEdgeDoesNotGlowOnScreen() async throws {
+        defer { cleanUp() }
+        let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)
+        defer { renderer.close() }
+        let device = try #require(DevelopRenderer.device)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: DevelopRenderer.pixelFormat, width: 800, height: 600,
+                                                                  mipmapped: false)
+        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        descriptor.storageMode = .shared
+        let texture = try #require(device.makeTexture(descriptor: descriptor))
+        var recipe = DevelopRecipe()
+        recipe.exposure = 2
+        recipe.crop = DevelopCrop(x: 0.5, y: 0.5, width: 0.5, height: 0.5, angle: -4)
+        let stage = CropStage(photoSize: renderer.info.pixelSize, angle: -4, viewport: CGSize(width: 800, height: 600))
+        try renderer.render(DevelopFrame(recipe: recipe, photoFrame: stage.photoFrame, fitLongEdge: 900, showsWholePhoto: true), to: texture)
+        var pixels = [UInt32](repeating: 0, count: 800 * 600)
+        pixels.withUnsafeMutableBytes {
+            texture.getBytes($0.baseAddress!, bytesPerRow: 800 * 4, from: MTLRegionMake2D(0, 0, 800, 600), mipmapLevel: 0)
+        }
+        var glowing = 0, soft = 0
+        for pixel in pixels {
+            let alpha = Int(pixel >> 30) * 341
+            let light = max(Int(pixel & 1023), Int(pixel >> 10 & 1023), Int(pixel >> 20 & 1023))
+            if light > alpha + 4 { glowing += 1 }
+            if alpha > 0, alpha < 1023 { soft += 1 }
+        }
+        #expect(glowing == 0)
+        #expect(soft > 100)
+    }
+
     @Test func theHistogramFollowsTheNewestEditAndTheCrop() async throws {
         defer { cleanUp() }
         let renderer = try await DevelopRenderer.open(raw, fitLongEdge: 900)

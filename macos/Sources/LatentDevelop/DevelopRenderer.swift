@@ -211,6 +211,8 @@ public final class DevelopRenderer: Sendable {
         let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
         destination.colorSpace = Self.displaySpace
         destination.isFlipped = true
+        // Core Image takes the screen's ten-bit format for unpremultiplied, and the window expects the opposite.
+        destination.alphaMode = .premultiplied
         destination.isDithered = true
         // Outside the photo the canvas stays clear, so the window's own background shows.
         try gpu.context.startTask(toClear: destination)
