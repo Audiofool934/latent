@@ -125,11 +125,32 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Clicking Timeline opens the whole library; the footer provides Trash and sequence or folder creation.
 - Months and dates are newest first, month rows show their total photo count, and the current date's year and month expand automatically.
 - Cmd-click toggles individual photos; Shift-click selects the contiguous range from the selection anchor in displayed order, and Cmd-Shift-click adds that range to the current selection.
+- Clicking one of several selected photos keeps the others until the mouse button is released, so the selection can be dragged.
 - Number keys 1 through 5 rate the selected gallery photos or the current inline preview; 0 clears the rating.
 - Q toggles the green Pick flag; R clears an existing Pick on the first press and marks Reject on the next press, or marks Reject immediately when the photo is not picked.
+  U clears the flag.
 - Pick and Reject are independent of ratings and never delete archive files.
-- W and E move to the previous or next photo in either the gallery or preview; Shift-W and Shift-E extend gallery selection.
-- Captions save explicitly with Save or Return; a successful save returns keyboard focus to photo review.
+- Shift with a rating or flag key also opens the next photo.
+  A turns auto-advance on, which does the same without Shift.
+  Only a new mark on a single photo moves on, and a held key grades one photo.
+- Cmd-Z and Shift-Cmd-Z undo and redo ratings, flags, captions, and pasted develop settings, also after the gallery changed.
+  One key press on several photos is one step, and each photo gets its own earlier value back.
+  In the Develop view the same history includes the settings of the open photo.
+  Text fields keep their own undo, and closing Latent clears the history.
+- W and E or the left and right arrow keys move to the previous or next photo in either the gallery or preview.
+  The up and down arrow keys move within a gallery column; Page Up, Page Down, Home, and End also work.
+  Shift with any of them extends the gallery selection.
+  Option with the left or right arrow opens the previous or next date.
+- Cmd-A selects the loaded photos and says when more are not loaded yet; Escape returns to one selected photo.
+- Back and Forward (Cmd-[ and Cmd-]) return to an earlier gallery with its selected photo, preview, and filters.
+- Refreshing, moving photos to Trash, and saving in a filtered gallery keep the loaded photos and the position.
+- Right-click a photo in the gallery, preview, or Develop view for its actions.
+  The menu acts on the whole selection only when it opens on a selected photo.
+- Drag selected photos onto a sequence in the sidebar to add them; Escape cancels the drag.
+- View > Show Only narrows the current photos to unmarked, picked, rejected, or starred ones (Option-Cmd-1 to 5).
+- Help > Keyboard Shortcuts, or the question mark key, lists every shortcut.
+- Captions save with Save or Return; a successful save returns keyboard focus to photo review.
+  Choosing another photo also saves the typed text, and Escape brings the saved caption back.
   Wide windows keep the caption field in the bottom bar, while compact windows open a small editor above it.
   The Edit in PhotoLab action downloads the selection into a persistent editing batch.
 - The [archived-photo editing workflow](archived-photo-editing.md) covers PhotoLab handoff, completion review, uploads, and local retention.
@@ -152,7 +173,12 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 8 times the fitted size.
 - Double-click the preview to switch between 2 times the fitted size and Fit; the footer also provides zoom and Fit buttons.
 - Drag or scroll a zoomed preview to pan within the image bounds; smaller image axes stay centered.
-- Ratings and flags preserve the preview's zoom and position, while changing photos starts at Fit; preview scrolling does not move the retained gallery.
+- Z switches between Fit and 2 times the fitted size, and Cmd-plus, Cmd-minus, and Cmd-0 zoom the open photo.
+- Zoom and position stay the same on the next photo, so a series can be compared at one spot; closing the preview returns to Fit.
+- At Fit, a two-finger sideways swipe opens the next or previous photo, and pinching in closes the preview.
+- Previewing several selected photos pages only through those, and they stay selected afterwards.
+  Ratings, flags, and other actions in the preview apply to the photo on screen.
+- Preview scrolling does not move the retained gallery.
 - Space toggles back to the gallery, Escape closes the preview, and W/E or left/right arrow keys move through it.
 - Next in a Library or Starred preview loads the next page at the 250-photo boundary, keeping the current photo visible until it succeeds.
 - A failed preview page offers explicit retry, and closing the preview or changing results cancels its pending navigation.
@@ -173,8 +199,9 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Smart Sequences save structured filters in any Sequence folder and update their matching photos when ratings or flags change.
 - Cmd-Backspace or Photo actions > Move selected photos to Trash opens a confirmation before moving originals to Latent Trash; the sidebar Trash button provides Restore.
 
-Cmd-F selects the search text, Cmd-R refreshes the library, and Cmd-plus / Cmd-minus adjust the minimum thumbnail width.
-The View menu exposes the same commands.
+Cmd-F selects the search text, Cmd-R refreshes the library, and Cmd-plus / Cmd-minus or a pinch adjust the minimum thumbnail width in the gallery.
+The selected photo, or the one in the middle, stays in place when the thumbnail size changes.
+The View, Photo, and Go menus expose the same commands.
 The search field uses AppKit first-responder handling because the initial SwiftUI toolbar implementation did not reliably transfer focus from the gallery.
 Gallery shortcuts leave search and caption text entry, sheets, and Editing controls to their normal keyboard handling.
 
@@ -197,7 +224,10 @@ Turning the photo back restores the size.
 Return, Escape, or C closes the tool.
 
 Click a value to type it, and double-click a setting's name to reset it.
+In a value, the up and down arrow keys change it by one step, or by ten with Shift, and Escape leaves it without the typed text.
 Cmd-Z and Shift-Cmd-Z undo and redo; one slider drag is one step.
+Shift-Cmd-C copies the settings of a RAW photo, and Shift-Cmd-V pastes them to the open photo or to every selected RAW photo.
+A crop belongs to its photo, so it is neither copied nor replaced.
 Backslash shows the photo before the edits, with the same crop so that both pictures line up.
 Double-click the photo for 1:1, where one photo pixel covers one screen pixel.
 Escape closes the export panel first, then the view.

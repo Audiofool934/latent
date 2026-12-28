@@ -102,7 +102,7 @@ final class DevelopSession {
 
     private func scheduleSave() {
         guard needsSave else {
-            if saveState == .waiting { saveState = .saved }
+            if saveState != .saving { saveState = .saved }
             return
         }
         // A running save starts another one when it finds a newer recipe.
@@ -409,9 +409,11 @@ final class DevelopModel {
         session.replace(after)
         if session === self.session { syncCropEditor() }
         guard await session.save() else {
-            // A failed save keeps the settings in the session, which offers to save again.
-            if case .failed(let message) = session.saveState { throw LibraryError.server(message) }
-            throw LibraryError.server("The settings could not be saved.")
+            var reason = "The settings could not be saved."
+            if case .failed(let message) = session.saveState { reason = message }
+            // The message says that this photo did not change, so it must not save the paste later.
+            session.replace(before)
+            throw LibraryError.server(reason)
         }
         prune()
         return DevelopChange(photo: photo, before: before, after: after)
