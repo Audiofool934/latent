@@ -1028,3 +1028,240 @@ def test_video_thumbnails_and_dxo_exports_are_archived_but_not_shown(tmp_path, m
         ]
     finally:
         manager.close()
+
+
+def test_a_camera_heif_beside_its_raw_is_the_same_shot(tmp_path):
+    camera = tmp_path / "r5"
+    camera.mkdir()
+    for name in ("DSC00001.ARW", "DSC00001.HIF", "dsc00002.arw", "DSC00002.heic", "DSC00003.HIF"):
+        (camera / name).write_bytes(name.encode())
+    manager = ImportManager(LocationsStore(tmp_path / "workspace", tmp_path / "state"))
+    try:
+        batch = prepared(manager, [str(camera)])
+        # A HEIF without a RAW of the same name stays a photo.
+        assert (batch["photo_count"], batch["paired_count"]) == (3, 2)
+        photos = {i["name"] for i in manager.files(batch["id"]) if i["role"] == "photo"}
+        assert photos == {"DSC00001.ARW", "dsc00002.arw", "DSC00003.HIF"}
+    finally:
+        manager.close()
+
+
+def test_non_arw_raw_formats_pair_jpegs_dxo_exports_and_sidecars(tmp_path, monkeypatch):
+    from latent.formats import RAW_PHOTO_EXTENSIONS
+    from latent.models import PreviewLocation, ProbeResult
+
+    embedded = jpeg_bytes((1616, 1080))
+    seen_suffixes = []
+
+    def probe(self, data, suffix):
+        assert suffix.lstrip(".") in RAW_PHOTO_EXTENSIONS
+        seen_suffixes.append(suffix)
+        return ProbeResult(
+            PreviewLocation("JpgFromRaw", 1024, len(embedded)),
+            {"DateTimeOriginal": "2026:08:29 16:05:00", "Model": "Multi-RAW", "Orientation": 1},
+        )
+
+    monkeypatch.setattr("latent.preview.ExifToolProbe.probe", probe)
+
+    camera = tmp_path / "multi"
+    raw_names = [
+        "IMG_0001.CR3",
+        "DSC_0002.NEF",
+        "DSCF0003.RAF",
+        "L1000004.DNG",
+        "P1010005.ORF",
+        "P1020006.RW2",
+    ]
+    for name in raw_names:
+        fake_arw(camera / name, embedded)
+        stem = Path(name).stem
+        photo(camera / f"{stem}.JPG", "gold")
+    (camera / "IMG_0001.CR3.dop").write_text("cr3 edits")
+    (camera / "DSC_0002.xmp").write_text("<x:xmpmeta/>")
+    photo(camera / "DSCF0003_DxO.jpg", "gold")
+    Image.new("RGB", (90, 60), "gold").save(camera / "L1000004_DxO_1.TIF")
+    # A non-RAW sharing a stem with a non-ARW RAW must let the RAW win companion matching.
+    Image.new("RGB", (90, 60), "navy").save(camera / "DSC_0002.png")
+    photo(camera / "STANDALONE.JPG", "navy")
+
+    output = tmp_path / "archive"
+    output.mkdir()
+    locations = LocationsStore(tmp_path / "workspace", tmp_path / "state")
+    manager = ImportManager(locations)
+    try:
+        batch = prepared(manager, [str(camera)])
+        assert (
+            batch["photo_count"],
+            batch["paired_count"],
+            batch["derivative_count"],
+            batch["sidecar_count"],
+        ) == (8, 6, 2, 2)
+        ready = action(manager, batch, "start")
+        assert ready["preview_ready"] == 8 and ready["preview_failed"] == 0, ready["failures"]
+        assert sorted(seen_suffixes) == [".cr3", ".dng", ".nef", ".orf", ".raf", ".rw2"]
+        action(manager, batch, "destination", str(output))
+        archived = action(manager, batch, "archive")
+        assert archived["status"] == "archived" and archived["archived"] == 18, archived
+
+        raw_day = output / "2026/2026-08-29/multi"
+        assert sorted(p.name for p in raw_day.iterdir()) == [
+            "DSCF0003.JPG",
+            "DSCF0003.RAF",
+            "DSCF0003_DxO.jpg",
+            "DSC_0002.JPG",
+            "DSC_0002.NEF",
+            "DSC_0002.xmp",
+            "IMG_0001.CR3",
+            "IMG_0001.CR3.dop",
+            "IMG_0001.JPG",
+            "L1000004.DNG",
+            "L1000004.JPG",
+            "L1000004_DxO_1.TIF",
+            "P1010005.JPG",
+            "P1010005.ORF",
+            "P1020006.JPG",
+            "P1020006.RW2",
+        ]
+        assert (output / "2026/2026-10-05/multi/STANDALONE.JPG").is_file()
+        assert (output / "Undated/multi/DSC_0002.png").is_file()
+    finally:
+        manager.close()
+
+
+def test_cloud_folder_previews_read_only_bounded_ranges_for_non_arw_raws(tmp_path, monkeypatch):
+    from pathlib import PurePosixPath
+
+    from latent.formats import RAW_PHOTO_EXTENSIONS
+    from latent.models import PreviewLocation, ProbeResult, RemoteAsset
+
+    embedded = jpeg_bytes((1616, 1080))
+
+    def probe(self, data, suffix):
+        assert suffix.lstrip(".") in RAW_PHOTO_EXTENSIONS
+        return ProbeResult(
+            PreviewLocation("PreviewImage", 1024, len(embedded)),
+            {"DateTimeOriginal": "2026:08:29 16:05:00", "Model": "Cloud-RAW", "Orientation": 1},
+        )
+
+    monkeypatch.setattr("latent.preview.ExifToolProbe.probe", probe)
+    mount = tmp_path / "CloudDrive" / "Photography"
+    day = mount / "2026-08-29"
+    for name in ("IMG_0001.CR3", "DSC_0002.NEF", "DSCF0003.RAF", "L1000004.DNG"):
+        fake_arw(day / name, embedded)
+        photo(day / f"{Path(name).stem}.JPG", "gold")
+
+    cloud = {
+        "mount_point": str(tmp_path / "CloudDrive"),
+        "source_root": "/aDrive",
+        "remote_path": "/aDrive/Photography",
+        "remote_id": "folder-raws",
+    }
+    monkeypatch.setattr(
+        "latent.locations._cloud_folder_identity",
+        lambda path: dict(cloud) if path == mount.resolve() else None,
+    )
+    reads = []
+
+    class FakeCloudFile:
+        def __init__(self, remote_path):
+            self.local = mount.resolve() / PurePosixPath(remote_path).relative_to(
+                cloud["remote_path"]
+            )
+            self.asset = RemoteAsset(
+                provider="cloud",
+                remote_id=remote_path,
+                remote_path=remote_path,
+                name=self.local.name,
+                size_bytes=self.local.stat().st_size,
+                write_time="2026-08-29T10:00:00+00:00",
+                file_hashes={},
+            )
+            self.range_requests = self.bytes_transferred = self.metadata_elapsed_ms = 0
+
+        def read_range(self, start, length):
+            reads.append((self.local.name, "range", length))
+            self.range_requests += 1
+            self.bytes_transferred += length
+            return self.local.read_bytes()[start : start + length]
+
+        def read_preview(self, maximum_bytes):
+            raise AssertionError("Cloud RAW previews must not call read_preview")
+
+    monkeypatch.setattr("latent.filesystem.CloudDriveRangeSource", FakeCloudFile)
+    monkeypatch.setattr(
+        "latent.filesystem.FilesystemRangeSource.read_range",
+        lambda *_: (_ for _ in ()).throw(AssertionError("read through mount")),
+    )
+    locations = LocationsStore(tmp_path / "workspace", tmp_path / "state")
+    manager = ImportManager(locations)
+    try:
+        batch = prepared(manager, [str(mount)])
+        assert (batch["photo_count"], batch["paired_count"]) == (4, 4)
+        ready = action(manager, batch, "start")
+        assert ready["preview_ready"] == 4 and ready["preview_failed"] == 0, ready["failures"]
+        by_file = {}
+        for name, kind, size in reads:
+            by_file.setdefault(name, []).append((kind, size))
+        assert set(by_file) == {"IMG_0001.CR3", "DSC_0002.NEF", "DSCF0003.RAF", "L1000004.DNG"}
+        for name, file_reads in by_file.items():
+            assert {kind for kind, _ in file_reads} == {"range"}
+            assert sum(size for _, size in file_reads) <= 512 * 1024 < (day / name).stat().st_size
+    finally:
+        manager.close()
+
+
+def test_a_cloud_import_reads_two_small_previews_at_a_time_and_asks_again(tmp_path, monkeypatch):
+    from cloud_drive import FakeCloudDrive
+
+    from latent.errors import CloudUnavailableError
+    from latent.models import PreviewLocation, ProbeResult
+    from latent.provider import CloudDriveRangeSource
+
+    small, full = jpeg_bytes((1616, 1080)), jpeg_bytes((2400, 1600)) + b"\0" * 3_000_000
+    offset = 200_000
+    raw = b"\0" * offset + small + full + b"\0" * 1_000_000
+    metadata = {
+        "DateTimeOriginal": "2026:08:29 16:05:00", "Model": "ILCE-7RM5", "Orientation": 1,
+        "PreviewImageStart": offset, "PreviewImageLength": len(small),
+    }
+    monkeypatch.setattr(
+        "latent.preview.ExifToolProbe.probe",
+        lambda *_: ProbeResult(
+            PreviewLocation("JpgFromRaw", offset + len(small), len(full)), dict(metadata)
+        ),
+    )
+    folder = (tmp_path / "CloudDrive" / "Photography").resolve()
+    folder.mkdir(parents=True)
+    cloud = {
+        "mount_point": str(folder.parent), "source_root": "/aDrive",
+        "remote_path": "/aDrive/Photography", "remote_id": "folder-1",
+    }
+    monkeypatch.setattr(
+        "latent.locations._cloud_folder_identity",
+        lambda path: dict(cloud) if path == folder else None,
+    )
+    monkeypatch.setattr("latent.provider._load_device_token", lambda _path: "token")
+    monkeypatch.setattr("latent.provider._BUSY_WAITS", ())
+    with FakeCloudDrive({}) as drive:
+        for number in range(6):
+            (folder / f"DSC0000{number}.ARW").write_bytes(raw)
+            drive.files[f"/aDrive/Photography/DSC0000{number}.ARW"] = raw
+        drive.link_wait = 0.2
+        refused = []
+
+        def source(path):
+            if path.endswith("DSC00003.ARW") and not refused:
+                refused.append(path)
+                raise CloudUnavailableError("busy")
+            return CloudDriveRangeSource(path, endpoint=drive.endpoint)
+
+        monkeypatch.setattr("latent.filesystem.CloudDriveRangeSource", source)
+        manager = ImportManager(LocationsStore(tmp_path / "workspace", tmp_path / "state"))
+        try:
+            ready = action(manager, prepared(manager, [str(folder)]), "start")
+            assert (ready["preview_ready"], ready["preview_failed"]) == (6, 0), ready["failures"]
+        finally:
+            manager.close()
+        assert refused and drive.peak_connections <= 4  # The stand-in ends a connection late.
+        # The full-size picture stays in the cloud until somebody looks at the photo.
+        assert drive.sent <= 6 * 512 * 1024

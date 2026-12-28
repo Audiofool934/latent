@@ -5,12 +5,12 @@ The web client continues to provide its existing library and Sequence workflows.
 Use **Locations** in the sidebar or Command-comma to choose filesystem folders.
 Local disks, external drives, and CloudDrive2 mounts use the same folder interface.
 CloudDrive2 is only needed for a cloud mount or the legacy CloudDrive archive adapter.
-ExifTool is needed for ARW embedded previews and writing working-copy XMP metadata.
+ExifTool is needed for RAW embedded previews and writing working-copy XMP metadata.
 
 ## Choose locations
 
 Add an original photo folder, then choose **Scan for photos** to build local previews.
-ARW, JPEG, PNG, and TIFF are indexed; a folder scan does not submit images to an AI provider.
+Camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF are indexed; a folder scan does not submit images to an AI provider.
 New photos need a separate Gemini embedding build before they participate in semantic search.
 The existing library remains available when adding a source, including its ratings and Sequences.
 For the existing CloudDrive archive, use **Connect archive folder** and choose the folder corresponding exactly to the displayed archive root.
@@ -33,6 +33,7 @@ Existing output files are never replaced: identical content can be reused, while
 
 1. Select photos from the library, Starred, search, or a Sequence using Cmd-click or Shift-click.
 2. Choose **Edit in PhotoLab** and wait for the working copies to finish downloading or copying.
+   An original that is already in the local originals cache is copied from there, after its checksum matches.
 3. Edit them in PhotoLab and export finished JPEG, HEIC, TIFF, or PNG files into the working folder or a subfolder.
 4. Save PhotoLab `.dop` sidecars to keep the editing settings locally.
 5. Return to **Editing** and choose **Review finished photos**.

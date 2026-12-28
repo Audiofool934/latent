@@ -189,7 +189,7 @@ public struct ServiceLaunchConfiguration: Sendable {
 
     init(probe: @escaping @MainActor () async throws -> ServiceIdentity, expectedDataID: String? = nil,
          launch: (@MainActor () throws -> any ServiceChild)? = nil,
-         startupTimeout: Duration = .seconds(8), pollInterval: Duration = .milliseconds(250)) {
+         startupTimeout: Duration = .seconds(8), pollInterval: Duration = .milliseconds(25)) {
         self.probe = probe
         self.launch = launch
         self.expectedDataID = expectedDataID

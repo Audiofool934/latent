@@ -150,8 +150,9 @@ struct GalleryLifecycleTests {
         #expect(!retired.isEmpty)
         #expect(retired.flatMap(descendants).compactMap { $0 as? NSTextField }
             .allSatisfy { $0.isHidden || $0.stringValue.isEmpty })
+        #expect(retired.allSatisfy { (selectionRingWidth($0) ?? 0) == 0 })
         #expect(retired.flatMap(descendants).compactMap { $0 as? NSImageView }
-            .allSatisfy { $0.image == nil && $0.layer?.borderWidth == 0 && $0.layer?.backgroundColor == nil })
+            .allSatisfy { $0.image == nil && $0.layer?.backgroundColor == nil })
 
         gallery.model.photos = try (Array(4...251) + [1, 2]).map { try photo($0) }
         gallery.model.total = 250
@@ -174,8 +175,9 @@ struct GalleryLifecycleTests {
         #expect(gallery.collection.selectionIndexPaths.isEmpty)
         #expect(descendants(gallery.collection).compactMap { $0 as? NSTextField }
             .allSatisfy { $0.isHidden || $0.stringValue.isEmpty })
+        #expect(gallery.collection.subviews.allSatisfy { (selectionRingWidth($0) ?? 0) == 0 })
         #expect(descendants(gallery.collection).compactMap { $0 as? NSImageView }
-            .allSatisfy { $0.image == nil && $0.layer?.borderWidth == 0 && $0.layer?.backgroundColor == nil })
+            .allSatisfy { $0.image == nil && $0.layer?.backgroundColor == nil })
 
         gallery.model.photos = try (101...112).map { try photo($0) }
         gallery.model.datasetID = UUID()
@@ -205,9 +207,10 @@ struct GalleryLifecycleTests {
         #expect(!returned.view.isHidden && returned.isSelected)
         #expect(returned.view.accessibilityIdentifier() == "photo-3")
         #expect(returned.view.subviews.compactMap { $0 as? NSTextField }
-            .contains { $0.stringValue.hasPrefix("★★  ·") })
+            .contains { $0.stringValue == "★★" })
         #expect(returned.view.subviews.compactMap { $0 as? NSImageView }
-            .contains { $0.layer?.borderWidth == 2 && $0.layer?.backgroundColor != nil })
+            .contains { $0.layer?.backgroundColor != nil })
+        #expect(selectionRingWidth(returned.view) == 3)
         #expect(returned.view.accessibilityPerformPress())
         #expect(gallery.model.selectedID == 3)
     }

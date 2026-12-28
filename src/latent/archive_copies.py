@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
@@ -112,6 +113,11 @@ class ArchivedRangeSource:
         self.range_requests += 1
         self.bytes_transferred += len(data)
         return data
+
+    def stream_range(self, start: int, length: int) -> Iterator[bytes]:
+        if self.cloud is not None:
+            return self.cloud.stream_range(start, length)
+        return iter((self.read_range(start, length),))
 
 
 class ArchivedEditingSource:

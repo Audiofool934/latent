@@ -22,6 +22,11 @@ private struct SequenceLocationBody: Encodable, Sendable {
     }
 }
 
+private struct PhotoWorkList: Encodable, Sendable {
+    let asset_ids: [Int]; let expected_data_id: String; let urgent: Bool?
+    init(_ ids: [Int], _ dataID: String, urgent: Bool? = nil) { asset_ids = ids; expected_data_id = dataID; self.urgent = urgent }
+}
+
 private final class LocalServiceSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -106,10 +111,10 @@ public final class LibraryClient: Sendable {
         }
     }
 
-    public func photos(date: String?, offset: Int = 0, filters: PhotoFilters = .init(),
+    public func photos(date: String?, offset: Int = 0, limit: Int = 250, filters: PhotoFilters = .init(),
                        collapseTimelapses: Bool = false, timelapseGroup: String? = nil,
                        importID: String? = nil) async throws -> PhotoPage {
-        var query = [URLQueryItem(name: "limit", value: "250"),
+        var query = [URLQueryItem(name: "limit", value: String(limit)),
                      URLQueryItem(name: "offset", value: String(offset))]
         if let date { query.append(URLQueryItem(name: "date", value: date)) }
         query += filters.queryItems
@@ -211,6 +216,22 @@ public final class LibraryClient: Sendable {
         try await get("api/assets/\(id)/similar", query: [
             URLQueryItem(name: "limit", value: "100"), URLQueryItem(name: "order", value: order.rawValue),
         ] + filters.queryItems)
+    }
+
+    public func curatorReport(for assetID: Int, limit: Int = 12) async throws -> CuratorReportResponse {
+        let clampedLimit = min(40, max(1, limit))
+        return try await get("api/assets/\(assetID)/curator", query: [
+            URLQueryItem(name: "limit", value: String(clampedLimit)),
+        ])
+    }
+
+    public func curatorMotifs(clusters: Int = 12, limit: Int = 8) async throws -> MotifClustersResponse {
+        let clampedClusters = min(50, max(1, clusters))
+        let clampedLimit = min(24, max(1, limit))
+        return try await get("api/curator/motifs", query: [
+            URLQueryItem(name: "clusters", value: String(clampedClusters)),
+            URLQueryItem(name: "limit", value: String(clampedLimit)),
+        ])
     }
 
     public func search(image: SearchReference, query: String, order: PhotoSearchOrder, filters: PhotoFilters = .init()) async throws -> SearchResults {
@@ -375,8 +396,10 @@ public final class LibraryClient: Sendable {
         return response.batch
     }
 
-    public func beginEditing(ids: [Int]) async throws -> EditingBatch {
-        let response: EditingResponse = try await send("api/editing", method: "POST", body: ["asset_ids": ids])
+    public func beginEditing(ids: [Int], expectedDataID: String? = nil) async throws -> EditingBatch {
+        struct Body: Encodable, Sendable { let asset_ids: [Int]; let expected_data_id: String? }
+        let response: EditingResponse = try await send("api/editing", method: "POST",
+            body: Body(asset_ids: ids, expected_data_id: expectedDataID))
         return response.batch
     }
 
@@ -391,6 +414,41 @@ public final class LibraryClient: Sendable {
             body: Body(cleanup_policy: policy, expected_data_id: expectedDataID, expected_updated_at: expectedUpdatedAt, exports: exports))
         return response.batch
     }
+
+    /// Asks the service to bring full resolutions to this Mac, the photo on screen first.
+    /// `urgent` means that the user zoomed in and waits for it.
+    public func requestOriginals(_ ids: [Int], dataID: String, urgent: Bool = false) async throws -> [LocalOriginal] {
+        let response: LocalOriginals = try await send("api/originals", method: "POST",
+            body: PhotoWorkList(ids, dataID, urgent: urgent))
+        return response.originals
+    }
+
+    public func originals(_ ids: [Int]) async throws -> [LocalOriginal] {
+        let response: LocalOriginals = try await get("api/originals", query: [
+            URLQueryItem(name: "ids", value: ids.map(String.init).joined(separator: ",")),
+        ])
+        return response.originals
+    }
+
+    /// Asks for the large previews of the photo on screen and its neighbors, in that order.
+    public func requestPreviews(_ ids: [Int], dataID: String) async throws -> [CloudPreview] {
+        let response: CloudPreviews = try await send("api/previews", method: "POST", body: PhotoWorkList(ids, dataID))
+        return response.previews
+    }
+
+    public func previews(_ ids: [Int]) async throws -> [CloudPreview] {
+        let response: CloudPreviews = try await get("api/previews", query: [
+            URLQueryItem(name: "ids", value: ids.map(String.init).joined(separator: ",")),
+        ])
+        return response.previews
+    }
+
+    /// Downloads originals in the background. An empty list stops the download.
+    public func downloadOriginals(_ ids: [Int], dataID: String) async throws -> OriginalsDownload {
+        try await send("api/originals/selection", method: "POST", body: PhotoWorkList(ids, dataID))
+    }
+
+    public func originalsDownload() async throws -> OriginalsDownload { try await get("api/originals/selection") }
 
     public func locations() async throws -> LibraryLocations { try await get("api/locations") }
 

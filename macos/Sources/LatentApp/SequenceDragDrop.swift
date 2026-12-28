@@ -10,6 +10,8 @@ struct SequenceDragPayload: Equatable, Sendable {
 @MainActor @Observable final class SequenceDragSession {
     struct Destination {
         let folderID: String?
+        /// Set for a sequence, which takes photos rather than other sequences.
+        var sequenceID: String?
         let frame: CGRect
     }
 
@@ -18,6 +20,10 @@ struct SequenceDragPayload: Equatable, Sendable {
     var symbol = "rectangle.stack"
     var location = CGPoint.zero
     var targetID: UUID?
+    /// The photos on their way to a sequence, when photos are dragged.
+    private(set) var photos: [Photo] = []
+    /// Where the gallery sits in the coordinate space that the destinations use.
+    @ObservationIgnored var galleryOrigin = CGPoint.zero
     @ObservationIgnored var destinations: [UUID: Destination] = [:]
 
     func update(_ payload: SequenceDragPayload, item: SequenceHierarchy.Item,
@@ -27,10 +33,30 @@ struct SequenceDragPayload: Equatable, Sendable {
         symbol = if case .folder = item { "folder" } else { "rectangle.stack" }
         self.location = location
         targetID = destinations.filter { _, destination in
-            destination.frame.contains(location) && model.itemForSequenceDrop(payload, to: destination.folderID) != nil
+            destination.sequenceID == nil && destination.frame.contains(location) && model.itemForSequenceDrop(payload, to: destination.folderID) != nil
         }.min { left, right in
             left.value.frame.width * left.value.frame.height < right.value.frame.width * right.value.frame.height
         }?.key
+    }
+
+    /// The location is relative to the gallery.
+    func update(photos: [Photo], dataID: String, location: CGPoint, model: LibraryModel) {
+        payload = SequenceDragPayload(itemID: "photos", dataID: dataID)
+        self.photos = photos
+        name = photos.count == 1 ? photos[0].name : "\(photos.count.formatted()) photos"
+        symbol = photos.count == 1 ? "photo" : "photo.on.rectangle"
+        self.location = CGPoint(x: galleryOrigin.x + location.x, y: galleryOrigin.y + location.y)
+        targetID = destinations.first { _, destination in
+            destination.frame.contains(self.location) && model.sequenceForPhotoDrop(destination.sequenceID, dataID: dataID) != nil
+        }?.key
+    }
+
+    func finishPhotos(model: LibraryModel) {
+        let (photos, dataID) = (photos, payload?.dataID)
+        let target = targetID.flatMap { destinations[$0]?.sequenceID }
+        cancel()
+        guard let dataID, let sequence = model.sequenceForPhotoDrop(target, dataID: dataID) else { return }
+        model.add(photos, to: sequence)
     }
 
     func finish(model: LibraryModel) {
@@ -40,10 +66,15 @@ struct SequenceDragPayload: Equatable, Sendable {
         if let payload, let destination { _ = model.acceptSequenceDrop([payload], to: destination.folderID) }
     }
 
-    func cancel() { payload = nil; targetID = nil }
+    func cancel() { payload = nil; targetID = nil; photos = [] }
 }
 
 extension LibraryModel {
+    func sequenceForPhotoDrop(_ id: String?, dataID: String) -> PhotoSequence? {
+        guard let id, workspaceWritable, !isSaving, service.identity?.dataId == dataID else { return nil }
+        return sequences.first { $0.id == id && $0.smartFilters == nil }
+    }
+
     func itemForSequenceDrop(_ payload: SequenceDragPayload, to folderID: String?) -> SequenceHierarchy.Item? {
         guard workspaceWritable, !isSaving, service.identity?.dataId == payload.dataID else { return nil }
         let item: SequenceHierarchy.Item?
@@ -118,6 +149,7 @@ struct SequenceDragSource: ViewModifier {
 struct SequenceDropDestination: ViewModifier {
     @Bindable var model: LibraryModel
     let folderID: String?
+    var sequenceID: String?
     @State private var id = UUID()
     private var targeted: Bool { model.sequenceDrag.targetID == id }
 
@@ -127,7 +159,7 @@ struct SequenceDropDestination: ViewModifier {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(targeted ? Color.accentColor : .clear, lineWidth: 2)
                 .allowsHitTesting(false))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("sequence-organization")) } action: { frame in
-                model.sequenceDrag.destinations[id] = .init(folderID: folderID, frame: frame)
+                model.sequenceDrag.destinations[id] = .init(folderID: folderID, sequenceID: sequenceID, frame: frame)
             }
             .onDisappear { model.sequenceDrag.destinations.removeValue(forKey: id) }
     }
@@ -138,9 +170,11 @@ struct SequenceFolderDropDestination: ViewModifier {
     let item: SequenceHierarchy.Item
 
     @ViewBuilder func body(content: Content) -> some View {
-        if case .folder(let folder) = item {
-            content.modifier(SequenceDropDestination(model: model, folderID: folder.id))
-        } else { content }
+        switch item {
+        case .folder(let folder): content.modifier(SequenceDropDestination(model: model, folderID: folder.id))
+        case .sequence(let sequence):
+            content.modifier(SequenceDropDestination(model: model, folderID: nil, sequenceID: sequence.id))
+        }
     }
 }
 

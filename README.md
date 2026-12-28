@@ -33,8 +33,11 @@ Originals stay where they are: on a local disk, an external drive, or a mounted 
   Ordered selections in nested folders, with drag and drop.
   Sequences can be exported as folders of symbolic links to the originals.
 - **Imports.**
-  Add camera cards or folders and build previews for ARW, JPEG, HEIF/HIF, PNG, and TIFF.
+  Add camera cards or folders and build previews for camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF.
   Copy originals into an archive folder with verified checksums.
+- **Full-resolution RAW preview.**
+  In the native app, check focus at 100% on RAW files on this Mac or on a cloud drive.
+  For many cameras only a few megabytes of a cloud RAW are downloaded, and the next photos are made ready ahead of time.
 - **Editing handoff.**
   Prepare a batch for DxO PhotoLab and save finished photos next to their originals.
 - **Timelapse organizer.**
@@ -88,7 +91,7 @@ open var/native/Latent.app
 ```
 
 The build script creates the app at `var/native/Latent.app`.
-It signs the app with your Apple Development identity when your keychain has one, so macOS keeps privacy permissions, such as access to CloudDrive's data, across rebuilds.
+It signs the app with a Developer ID Application identity when your keychain has one (selecting by `LATENT_SIGNING_TEAM` when set, or falling back to the first valid Developer ID Application identity), so macOS keeps privacy permissions, such as access to CloudDrive's data, across rebuilds.
 Without that identity, the app gets an ad hoc signature, and those permissions must be granted again after each rebuild.
 The app uses this checkout's Python environment, so rebuild it if you move the project.
 Opening the app starts a local service on `127.0.0.1:8766`, and quitting the app stops it.
@@ -123,7 +126,8 @@ See [local search](docs/local-embeddings.md) for the llama.cpp requirement and t
 ### Local preview storage
 
 Imports keeps small contact images for search and larger previews for browsing on this Mac.
-The default limits are 3 GiB for contacts, 4 GiB for previews, and 1 GiB for temporary images.
+It also keeps the full resolution of cloud photos that you viewed, so that they open fast the next time.
+The default limits are 3 GiB for contacts, 4 GiB for previews, 1 GiB for temporary images, and 8 GiB for originals.
 To retain a larger library, save byte limits in `~/Library/Application Support/Latent/phase0/cache-budgets.json`, for example:
 
 ```json
@@ -149,7 +153,25 @@ Run `uv run latent --help` for every command and option.
 | `local-encoder`, `search-backend` | Set up on-device search and switch engines |
 | `gemini-key` | Save, check, or remove the Gemini API key in the login Keychain |
 | `timelapse-audit`, `scan-jpeg` | Find interval-shooting candidates and plan missing JPEG additions |
-| `workspace-export`, `workspace-import` | Back up and merge ratings, captions, and Sequences |
+| `workspace-export`, `workspace-import` | Export and merge ratings, captions, and Sequences as JSON |
+| `workspace-backup`, `workspace-backup-verify`, `workspace-restore` | Create, verify, and restore full-workspace `.tar.gz` backups |
+
+### Workspace backup
+
+`workspace-backup` creates an atomic, SHA-256-verified `.tar.gz` archive (`latent-workspace-backup-v1`) covering every durable store in `~/Library/Application Support/Latent/workspace/`:
+
+- SQLite databases (`workspace.sqlite`, `timelapse.sqlite`, `imports.sqlite`, `search-history.sqlite`), snapshotted via SQLite's online backup API and checked with `PRAGMA integrity_check`
+- Durable metadata files (`locations.json`, `editing/**/*.json`, `trash/*.json`, `embedding-runs/**/*.json`)
+
+Runtime locks (`.service.lock`), SQLite WAL/SHM/journal sidecars, temp files, symlinks, and anything outside the workspace (including API keys) are excluded.
+
+```bash
+uv run latent workspace-backup --output ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-backup-verify --input ./latent-workspace-backup.tar.gz --json
+uv run latent workspace-restore --input ./latent-workspace-backup.tar.gz --json
+```
+
+`workspace-restore` refuses to run while a Latent service holds the workspace lock, verifies the archive and every SQLite database in a temporary staging directory before touching the workspace, and requires `--force` to overwrite an existing non-empty workspace. `workspace-export` and `workspace-import` remain available for non-destructive JSON merges of Sequences, folders, and annotations.
 
 ## How it works
 
@@ -191,9 +213,10 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" scripts/test-macos.sh
 
 ## Limitations
 
+- Latent does not edit photos; the PhotoLab handoff covers that.
 - Latent is not packaged or notarized, and the app depends on the checkout's Python environment.
 - Cloud archives are supported through CloudDrive2 only.
-- Most testing used Sony ARW files.
+- Most real-world archive testing used Sony ARW files; other supported RAW formats rely on ExifTool embedded JPEG preview extraction.
 - Adding words to a reference image search is not available with on-device search yet.
 
 ## License

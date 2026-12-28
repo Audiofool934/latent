@@ -1,4 +1,8 @@
 import AppKit
+import ImageIO
+import LatentCore
+import Metal
+import QuartzCore
 import Testing
 @testable import LatentApp
 
@@ -108,8 +112,42 @@ struct PhotoPreviewGeometryTests {
     }
 }
 
+struct PreviewShapeTests {
+    @Test func aSharperPictureInAnotherShapeKeepsTheSpotInView() {
+        var geometry = PhotoPreviewGeometry(imageSize: CGSize(width: 1616, height: 1080), viewportSize: CGSize(width: 1200, height: 800))
+        geometry.zoomLimit = 40
+        geometry.setZoom(4)
+        geometry.focus = CGPoint(x: 0.3, y: 0.6)
+        geometry.replace(imageSize: CGSize(width: 7952, height: 5304))
+        #expect(geometry.zoom == 4)
+        #expect(abs(geometry.focus.x - 0.3) < 0.001 && abs(geometry.focus.y - 0.6) < 0.001)
+    }
+}
+
 @MainActor @Suite(.serialized)
 struct PhotoPreviewCanvasTests {
+    @Test(.enabled(if: PictureDecoder.isAvailable)) func actualPixelsLandOnThePixelsOfTheScreen() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LatentCanvas-\(UUID().uuidString).png")
+        let context = try #require(CGContext(data: nil, width: 1601, height: 1067, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let picture = try PictureDecoder.decode(PictureFile(url: url), fitting: CGSize(width: 400, height: 300))
+        let canvas = PhotoPreviewCanvas(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        canvas.configure(image: nil, picture: picture, photoID: 1, zoom: 1)
+        #expect(canvas.shownPixels == CGSize(width: 400, height: 267))
+        let actual = 1601 / canvas.geometry.fittedSize.width
+        canvas.closeZoom = actual
+        canvas.configure(image: nil, picture: picture, photoID: 1, zoom: actual, focus: CGPoint(x: 0.41, y: 0.37))
+        #expect(canvas.shownPixels == CGSize(width: 1601, height: 1067))
+        let frame = try #require(canvas.layer?.sublayers?.first?.frame)
+        #expect(frame.size == CGSize(width: 1601, height: 1067))
+        #expect(frame.minX == frame.minX.rounded() && frame.minY == frame.minY.rounded())
+        #expect(abs(canvas.geometry.focus.x - 0.41) < 0.001)
+    }
+
     private func image() throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -217,5 +255,63 @@ struct PhotoPreviewCanvasTests {
         #expect(canvas.geometry.offset == CGSize(width: 20, height: -30))
         #expect(canvas.geometry.zoom == 3 && reported.isEmpty)
         #expect(parent.receivedScrolls == 0)
+    }
+
+    /// Composites the canvas as the screen does, because a layer's contents can turn upside down in a flipped view.
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no graphics processor for tests"))
+    func theCanvasShowsThePhotoUprightAndInPlace() throws {
+        let context = try #require(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        // Red on top, and blue at the bottom left.
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 50, width: 200, height: 50))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 100, height: 50))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = PhotoPreviewCanvas(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        window.contentView = canvas
+        canvas.configure(image: try #require(context.makeImage()), photoID: 1, zoom: 1)
+        canvas.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 400, height: 400, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .shared
+        let texture = try #require(device.makeTexture(descriptor: descriptor))
+        // On one queue, so that waiting for a later buffer waits for the drawing too.
+        let queue = try #require(device.makeCommandQueue())
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue])
+        let root = CALayer()
+        root.bounds = CGRect(x: 0, y: 0, width: 400, height: 400)
+        root.position = CGPoint(x: 200, y: 200)
+        window.contentView = nil
+        root.addSublayer(try #require(canvas.layer))
+        // Green marks the top of the picture.
+        let top = CALayer()
+        top.backgroundColor = CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        top.frame = CGRect(x: 0, y: 380, width: 400, height: 20)
+        root.addSublayer(top)
+        renderer.layer = root
+        renderer.bounds = root.bounds
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        let buffer = try #require(queue.makeCommandBuffer())
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        func color(_ x: Int, _ y: Int) -> [UInt8] {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return pixel
+        }
+        // Rows count from the bottom here. Colours are blue, green, red, alpha.
+        #expect(color(200, 395) == [0, 255, 0, 255])
+        #expect(color(100, 250) == [0, 0, 255, 255] && color(300, 250) == [0, 0, 255, 255])
+        #expect(color(100, 150) == [255, 0, 0, 255] && color(300, 150) == [0, 0, 0, 255])
+        #expect(color(100, 50) == [0, 0, 0, 0] && color(100, 350) == [0, 0, 0, 0])
     }
 }

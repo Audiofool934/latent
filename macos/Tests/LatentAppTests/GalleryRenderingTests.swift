@@ -3,6 +3,11 @@ import LatentCore
 import Testing
 @testable import LatentApp
 
+/// The width of the ring around a selected photo, or 0 when the cell draws no ring.
+@MainActor func selectionRingWidth(_ cell: NSView) -> CGFloat? {
+    cell.subviews.first { $0.identifier?.rawValue == "selection-ring" }?.layer?.borderWidth
+}
+
 @MainActor private final class ReloadCountSource: NSObject, NSCollectionViewDataSource {
     var count = 0
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { count }
@@ -55,14 +60,14 @@ struct GalleryRenderingTests {
         item.isSelected = true
         let view = item.view
         let picture = try #require(view.subviews.compactMap { $0 as? NSImageView }.first)
-        #expect(picture.layer?.borderWidth == 2)
+        #expect(selectionRingWidth(view) == 3)
         #expect(view.accessibilityPerformPress())
         #expect(oldPresses == 1)
 
         item.prepareForReuse()
         #expect(view.isHidden)
         #expect(!item.isSelected)
-        #expect(picture.image == nil && picture.layer?.borderWidth == 0)
+        #expect(picture.image == nil && selectionRingWidth(view) == 0)
         #expect(view.subviews.compactMap { $0 as? NSTextField }
             .filter { !$0.isHidden }.allSatisfy { $0.stringValue.isEmpty })
         #expect(view.accessibilityIdentifier().isEmpty)
@@ -103,20 +108,20 @@ struct GalleryRenderingTests {
         let orphan = try #require(released?.view)
         let orphanPicture = try #require(orphan.subviews.compactMap { $0 as? NSImageView }.first)
         collection.addSubview(orphan)
-        #expect(!orphan.isHidden && orphanPicture.layer?.borderWidth == 2)
+        #expect(!orphan.isHidden && selectionRingWidth(orphan) == 3)
 
         released = nil
         #expect(owner == nil)
         #expect(orphan.superview == nil)
         #expect(orphan.isHidden)
-        #expect(orphanPicture.image == nil && orphanPicture.layer?.borderWidth == 0)
+        #expect(orphanPicture.image == nil && selectionRingWidth(orphan) == 0)
         #expect(orphan.subviews.compactMap { $0 as? NSTextField }
             .filter { !$0.isHidden }.allSatisfy { $0.stringValue.isEmpty })
         #expect(!orphan.accessibilityPerformPress() && releasedPresses == 0)
 
         #expect(collection.subviews.count == 1 && retained.view.superview === collection)
         #expect(!retained.view.isHidden && retained.isSelected)
-        #expect(retainedPicture.image === image && retainedPicture.layer?.borderWidth == 2)
+        #expect(retainedPicture.image === image && selectionRingWidth(retained.view) == 3)
         #expect(retained.view.accessibilityIdentifier() == "photo-4")
         #expect(retained.view.accessibilityPerformPress() && retainedPresses == 1)
     }

@@ -42,6 +42,7 @@ private struct SheetFixture: Sendable {
     var finishFailuresAfterCommit = 0
     var batchStatus = "prepared"
     var batchRevision = 1
+    var beginEditingDataIDs: [String?] = []
     var held: [SheetWork] = []
     var holdPath: String?
 
@@ -127,6 +128,16 @@ private struct SheetFixture: Sendable {
                     object = ["message": "Synthetic update response lost"]
                 }
             } else { status = 404; object = ["message": "Missing sequence"] }
+        } else if path == "/api/editing", method == "POST" {
+            let expected = body["expected_data_id"] as? String
+            beginEditingDataIDs.append(expected)
+            if expected != dataID {
+                status = 400
+                object = ["message": "This draft belongs to another library; no changes were made"]
+            } else {
+                status = 201
+                object = ["batch": batch]
+            }
         } else if path == "/api/editing" {
             object = ["batches": [batch]]
         } else if path == "/api/editing/batch-fixture/prepare" {
@@ -705,5 +716,37 @@ struct SheetRecoveryTests {
         try await waitUntil { !model.editingBusy }
         #expect(SheetProtocol.fixture.withLock { $0.requests.filter { $0 == "POST /api/editing/batch-fixture/finish" }.count } == 1)
         #expect(model.batches.first?.status == "uploading")
+    }
+
+    @Test func beginEditingSendsLibraryIdentityAndBlocksMismatchedLibrary() async throws {
+        let model = try await makeModel()
+        defer { cleanup(model) }
+        try #require(model.selectedPhoto?.id == 1)
+        model.beginEditing()
+        try await waitUntil { !model.editingBusy }
+        #expect(SheetProtocol.fixture.withLock { $0.beginEditingDataIDs } == ["sheet-fixture"])
+        #expect(model.showingEditing)
+        #expect(model.batches.first?.id == "batch-fixture")
+
+        // Server rejects mismatched expected_data_id if the library changed before reconnect.
+        SheetProtocol.fixture.withLock { $0.dataID = "other-library" }
+        model.errorMessage = nil
+        model.beginEditing()
+        try await waitUntil { !model.editingBusy }
+        #expect(SheetProtocol.fixture.withLock { $0.beginEditingDataIDs } == ["sheet-fixture", "sheet-fixture"])
+        #expect(model.errorMessage?.contains("another library") == true)
+
+        // After reconnecting to another library, beginEditing refuses locally before sending a request.
+        SheetProtocol.fixture.withLock { $0.ready = false }
+        try await waitUntil { !model.service.isConnected }
+        model.serviceStateChanged()
+        SheetProtocol.fixture.withLock { $0.ready = true }
+        try await model.service.connect()
+        try #require(model.service.identity?.dataId == "other-library")
+        model.errorMessage = nil
+        model.beginEditing()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(SheetProtocol.fixture.withLock { $0.beginEditingDataIDs } == ["sheet-fixture", "sheet-fixture"])
+        #expect(model.errorMessage?.contains("another library") == true)
     }
 }

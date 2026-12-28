@@ -47,7 +47,6 @@ struct LatentApp: App {
     var body: some Scene {
         Window("Latent", id: "library") {
             LibraryView(model: model)
-                .tint(Color(nsColor: GalleryAppearance.accent))
                 .frame(minWidth: 960, minHeight: 640)
                 .task {
                     delegate.stopService = { model.shutdownService() }
@@ -59,6 +58,11 @@ struct LatentApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            // Text fields keep their own undo; everything else shares one history.
+            CommandGroup(replacing: .undoRedo) {
+                Button(model.undoTitle) { delegate.undo(model) }.keyboardShortcut("z", modifiers: .command)
+                Button(model.redoTitle) { delegate.redo(model) }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
             CommandGroup(after: .textEditing) {
                 Button("Search Library") { model.focusSearchRequest = UUID() }
                     .keyboardShortcut("f", modifiers: .command)
@@ -71,22 +75,45 @@ struct LatentApp: App {
                 Button("Locations…") { model.showingLocations = true }
                     .keyboardShortcut(",", modifiers: .command)
                 Button("Time-lapse organizer…") { model.showingTimelapses = true }
+                Button("Visual motifs…") { model.openMotifs() }
+                    .disabled(!model.service.isConnected)
                 Divider()
                 Button("Refresh Library") { model.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
                 Divider()
-                Button("Larger Thumbnails") { model.resizeThumbnails(by: 30) }
+                Button(model.previewPhoto == nil ? "Larger Thumbnails" : "Zoom In") { model.zoomIn() }
                     .keyboardShortcut("+", modifiers: .command)
-                Button("Smaller Thumbnails") { model.resizeThumbnails(by: -30) }
+                Button(model.previewPhoto == nil ? "Smaller Thumbnails" : "Zoom Out") { model.zoomOut() }
                     .keyboardShortcut("-", modifiers: .command)
+                Button("Zoom to Fit") { model.zoomToFit() }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .disabled(model.previewPhoto == nil)
+                Divider()
+                Menu("Show Only") {
+                    Button("All Photos") { model.showOnly() }.keyboardShortcut("1", modifiers: [.command, .option])
+                    Button("Unmarked") { model.showOnly(flag: .unmarked) }.keyboardShortcut("2", modifiers: [.command, .option])
+                    Button("Picked") { model.showOnly(flag: .pick) }.keyboardShortcut("3", modifiers: [.command, .option])
+                    Button("Rejected") { model.showOnly(flag: .reject) }.keyboardShortcut("4", modifiers: [.command, .option])
+                    Button("Starred") { model.showOnly(starred: true) }.keyboardShortcut("5", modifiers: [.command, .option])
+                }
+                .disabled(!model.canShowOnly)
                 Divider()
                 Button("Open Preview") { model.previewSelection() }
                     .disabled(model.selectedPhoto == nil)
+                Toggle("Download Full Resolution of Viewed Cloud Photos", isOn: $model.fetchesViewedOriginals)
                 Button(model.showingPhotoInfo ? "Hide Photo Info" : "Show Photo Info") { model.showingPhotoInfo.toggle() }
                     .keyboardShortcut("i", modifiers: .command)
-                    .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing)
+                    .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing || model.showingCurator || model.showingMotifs)
                 Button("Find Similar Photos") { model.findSimilar() }
                     .disabled(model.selectedPhoto == nil)
+                Button("Curator notes…") { model.openCurator() }
+                    .disabled(model.selectedPhoto == nil || !model.service.isConnected)
+            }
+            CommandMenu("Photo") { PhotoCommands(model: model) }
+            CommandMenu("Go") { GoCommands(model: model) }
+            CommandGroup(replacing: .help) {
+                Button("Keyboard Shortcuts") { model.showingShortcuts = true }
+                    .keyboardShortcut("/", modifiers: .command)
             }
         }
     }
@@ -96,14 +123,28 @@ struct LatentApp: App {
     var stopService: (() -> Void)?
     var hasUndurableEdits: (() -> Bool)?
 
+    func undo(_ model: LibraryModel) { if !editsText("undo:") { model.undoLastEdit() } }
+    func redo(_ model: LibraryModel) { if !editsText("redo:") { model.redoLastEdit() } }
+
+    /// Sends the command to the text that has the focus. A sheet never changes the photos behind it.
+    private func editsText(_ command: String) -> Bool {
+        guard let window = NSApp.keyWindow else { return true }
+        guard window.firstResponder is NSTextView else { return window.sheetParent != nil || window.attachedSheet != nil }
+        NSApp.sendAction(Selector(command), to: nil, from: nil)
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard hasUndurableEdits?() == true else { return .terminateNow }
+        hasUndurableEdits?() != true || confirmLosingEdits() ? .terminateNow : .terminateCancel
+    }
+
+    private func confirmLosingEdits() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Some edits could not be kept on this Mac."
         alert.informativeText = "Keep Latent open and retry saving. Quitting now will lose edits that are only in memory."
         alert.addButton(withTitle: "Keep Latent Open")
         alert.addButton(withTitle: "Quit and Lose Unsaved Edits")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func applicationWillTerminate(_ notification: Notification) { stopService?() }

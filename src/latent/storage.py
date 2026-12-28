@@ -24,10 +24,13 @@ from .models import (
 )
 
 GIB = 1024**3
+CACHE_VARIANTS = ("contact", "preview", "temporary")
 DEFAULT_CACHE_BUDGETS = {
     "contact": 3 * GIB,
     "preview": 4 * GIB,
     "temporary": 1 * GIB,
+    # Full-resolution pictures and originals from a cloud drive; about 180 files of 42 MP.
+    "originals": 8 * GIB,
 }
 
 
@@ -46,7 +49,7 @@ def load_cache_budgets(state_dir: Path) -> dict[str, int]:
         or any(type(value) is not int or value < 0 for value in overrides.values())
     ):
         raise ConfigurationError(
-            f"Invalid cache budgets in {path}: use contact, preview or temporary "
+            f"Invalid cache budgets in {path}: use contact, preview, temporary or originals "
             "with non-negative integer byte limits"
         )
     return {**DEFAULT_CACHE_BUDGETS, **overrides}
@@ -108,6 +111,9 @@ class StateStore:
             );
 
             CREATE INDEX IF NOT EXISTS idx_assets_capture_at ON assets(capture_at);
+            -- The library order. A page or a count of days reads this instead of the whole rows,
+            -- which hold each photo's EXIF.
+            CREATE INDEX IF NOT EXISTS idx_assets_library_order ON assets(capture_at, name);
             CREATE INDEX IF NOT EXISTS idx_assets_extension ON assets(extension);
 
             CREATE TABLE IF NOT EXISTS hidden_assets (
@@ -306,6 +312,12 @@ class StateStore:
             (asset_id,),
         ).fetchone()
         return dict(row) if row is not None else {}
+
+    def asset_metadata(self, asset_id: int) -> dict[str, Any]:
+        row = self.connection.execute(
+            "SELECT exif_json FROM assets WHERE id=?", (asset_id,)
+        ).fetchone()
+        return json.loads(row["exif_json"]) if row is not None and row["exif_json"] else {}
 
     def get_cache_row(self, asset_id: int, variant: str) -> sqlite3.Row | None:
         return self.connection.execute(
@@ -927,19 +939,16 @@ class StateStore:
         return [
             dict(row)
             for row in self.connection.execute(
-                """
+                f"""
                 SELECT
                     substr(a.capture_at, 1, 4) || '-' ||
                     substr(a.capture_at, 6, 2) || '-' ||
                     substr(a.capture_at, 9, 2) AS capture_date,
                     COUNT(*) AS asset_count
-                FROM assets AS a
-                JOIN cache_entries AS contact
+                FROM assets AS a INDEXED BY idx_assets_library_order
+                CROSS JOIN cache_entries AS contact
                   ON contact.asset_id = a.id AND contact.variant = 'contact'
-                WHERE a.capture_at IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM hidden_assets h
-                    WHERE h.provider=a.provider AND h.remote_path=a.remote_path
-                )
+                WHERE a.capture_at IS NOT NULL AND {self.visible_condition()}
                 GROUP BY capture_date
                 ORDER BY capture_date DESC
                 """
@@ -955,28 +964,19 @@ class StateStore:
         offset: int = 0,
         allowed_asset_ids: list[int] | None = None,
     ) -> list[dict[str, Any]]:
-        conditions, parameters = _library_asset_filters(capture_date, search_query)
-        conditions.append(self.visible_condition())
-        if allowed_asset_ids is not None:
-            self._allowed_assets(allowed_asset_ids)
-            conditions.append("a.id IN (SELECT id FROM allowed_assets)")
-        parameters.extend((limit, offset))
-        query = f"""
-            SELECT
-                a.id, a.provider, a.fingerprint, a.name, a.remote_path, a.size_bytes, a.capture_at,
-                a.camera_model, a.lens_model, a.exif_json, a.preview_width, a.preview_height,
-                contact.relative_path AS contact_path,
-                preview.relative_path AS preview_path
-            FROM assets AS a
-            JOIN cache_entries AS contact
-              ON contact.asset_id = a.id AND contact.variant = 'contact'
-            LEFT JOIN cache_entries AS preview
-              ON preview.asset_id = a.id AND preview.variant = 'preview'
-            WHERE {" AND ".join(conditions)}
-            ORDER BY a.capture_at ASC, a.name ASC, a.id ASC
-            LIMIT ? OFFSET ?
-        """
-        return [dict(row) for row in self.connection.execute(query, parameters)]
+        # Find the page first, then read whole rows only for the photos on it.
+        page = self.library_asset_ids(
+            capture_date=capture_date,
+            search_query=search_query,
+            allowed_asset_ids=allowed_asset_ids,
+            limit=limit,
+            offset=offset,
+        )
+        return [
+            asset
+            for start in range(0, len(page), 500)
+            for asset in self.library_assets_by_ids(page[start : start + 500])
+        ]
 
     def library_asset_ids(
         self,
@@ -984,6 +984,8 @@ class StateStore:
         capture_date: str | None = None,
         search_query: str | None = None,
         allowed_asset_ids: list[int] | None = None,
+        limit: int = -1,
+        offset: int = 0,
     ) -> list[int]:
         """Ordered visible IDs, for grouping before pagination without loading EXIF."""
         conditions, parameters = _library_asset_filters(capture_date, search_query)
@@ -992,10 +994,11 @@ class StateStore:
             self._allowed_assets(allowed_asset_ids)
             conditions.append("a.id IN (SELECT id FROM allowed_assets)")
         return [int(row[0]) for row in self.connection.execute(
-            f"""SELECT a.id FROM assets a
-            JOIN cache_entries c ON c.asset_id=a.id AND c.variant='contact'
+            f"""SELECT a.id FROM {self._library_source(allowed_asset_ids)} cache_entries c
+              ON c.asset_id=a.id AND c.variant='contact'
             WHERE {' AND '.join(conditions)}
-            ORDER BY a.capture_at ASC, a.name ASC, a.id ASC""", parameters,
+            ORDER BY a.capture_at ASC, a.name ASC, a.id ASC
+            LIMIT ? OFFSET ?""", (*parameters, limit, offset),
         )]
 
     def library_asset_count(
@@ -1005,6 +1008,18 @@ class StateStore:
         search_query: str | None = None,
         allowed_asset_ids: list[int] | None = None,
     ) -> int:
+        if capture_date is None and search_query is None and allowed_asset_ids is None:
+            # Every cache entry belongs to a photo, so the whole library needs no walk through it.
+            row = self.connection.execute(
+                """
+                SELECT (SELECT COUNT(*) FROM cache_entries WHERE variant = 'contact') - (
+                    SELECT COUNT(*) FROM hidden_assets h
+                    CROSS JOIN assets a ON a.provider = h.provider AND a.remote_path = h.remote_path
+                    CROSS JOIN cache_entries c ON c.asset_id = a.id AND c.variant = 'contact'
+                )
+                """
+            ).fetchone()
+            return int(row[0])
         conditions, parameters = _library_asset_filters(capture_date, search_query)
         conditions.append(self.visible_condition())
         if allowed_asset_ids is not None:
@@ -1013,8 +1028,7 @@ class StateStore:
         row = self.connection.execute(
             f"""
             SELECT COUNT(*)
-            FROM assets AS a
-            JOIN cache_entries AS contact
+            FROM {self._library_source(allowed_asset_ids)} cache_entries AS contact
               ON contact.asset_id = a.id AND contact.variant = 'contact'
             WHERE {" AND ".join(conditions)}
             """,
@@ -1083,9 +1097,21 @@ class StateStore:
     @staticmethod
     def visible_condition() -> str:
         return (
-            "NOT EXISTS (SELECT 1 FROM hidden_assets h "
-            "WHERE h.provider=a.provider AND h.remote_path=a.remote_path)"
+            # One lookup of the few hidden photos, not one for each photo in the library.
+            "a.id NOT IN (SELECT hidden.id FROM hidden_assets h JOIN assets hidden "
+            "ON hidden.provider=h.provider AND hidden.remote_path=h.remote_path)"
         )
+
+    @staticmethod
+    def _library_source(allowed_asset_ids: list[int] | None) -> str:
+        """The start of a FROM clause over the library, up to the table joined to `a`.
+
+        Walking the library in its own order stops at the end of the page. SQLite would otherwise
+        start from the cache entries and sort every photo. A few chosen photos are faster to sort.
+        """
+        if allowed_asset_ids is None:
+            return "assets a INDEXED BY idx_assets_library_order CROSS JOIN"
+        return "assets a JOIN"
 
     def _allowed_assets(self, asset_ids: list[int]) -> None:
         self.connection.execute(
@@ -1107,7 +1133,7 @@ class StateStore:
                 ).fetchone()[0],
                 "bytes": self.cache_total(variant),
             }
-            for variant in DEFAULT_CACHE_BUDGETS
+            for variant in CACHE_VARIANTS
         }
         integrity = self.connection.execute("PRAGMA integrity_check").fetchone()[0]
         return {
@@ -1135,6 +1161,9 @@ def _library_asset_filters(
             """
         )
         parameters.extend((len(capture_date), capture_date))
+        # The same condition for the year alone, which the library order index can use.
+        conditions.append("a.capture_at >= ? AND a.capture_at < ?")
+        parameters.extend((capture_date[:4], f"{int(capture_date[:4]) + 1:04}"))
     if search_query:
         conditions.append(
             """
@@ -1188,7 +1217,7 @@ class CacheManager:
         width: int,
         height: int,
     ) -> tuple[CacheEntry, tuple[Path, ...]]:
-        if variant not in DEFAULT_CACHE_BUDGETS:
+        if variant not in CACHE_VARIANTS:
             raise ValueError(f"unsupported cache variant: {variant}")
         old_row = self.store.get_cache_row(asset_id, variant)
         digest = _cache_digest(fingerprint, variant)

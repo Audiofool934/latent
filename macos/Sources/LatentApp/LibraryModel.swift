@@ -17,7 +17,9 @@ final class LibraryModel {
     let service: ServiceConnection
     let preferences: UserDefaults
     var summary: LibrarySummary?
-    var photos: [Photo] = []
+    var photos: [Photo] = [] { didSet { photoIndex.invalidate() } }
+    @ObservationIgnored private var photoIndex = PhotoIndex()
+    @ObservationIgnored private let preloader = PreviewPreloader()
     var sequences: [PhotoSequence] = []
     var sequenceFolders: [SequenceFolder] = []
     var selectedSequenceFolderID: String?
@@ -28,7 +30,10 @@ final class LibraryModel {
     let sequenceDrag = SequenceDragSession()
     @ObservationIgnored var organizationDataID: String?
     var activeSequence: PhotoSequence?
-    var source: GallerySource = .library(date: nil)
+    var source: GallerySource = .library(date: nil) {
+        // The result belongs to the photos that were on screen. An error stays until the user closes it.
+        didSet { if source != oldValue { originalsDownload.dismissResult() } }
+    }
     var showingSequences = false
     var selectedID: Int? {
         didSet {
@@ -70,6 +75,24 @@ final class LibraryModel {
     var expandedPhotoTotal: Int?
     var timelapseReturnSource: GallerySource = .library(date: nil)
     var timelapseReturnFilters = PhotoFilters()
+    var showingCurator = false
+    var curatorPhoto: Photo?
+    var curatorReport: CuratorReportResponse?
+    var curatorLoading = false
+    var curatorError: String?
+    @ObservationIgnored var curatorDataID: String?
+    @ObservationIgnored var curatorGeneration = 0
+    @ObservationIgnored var curatorTask: Task<Void, Never>?
+    var showingMotifs = false
+    var motifClusterCount = 12
+    var motifClusters: MotifClustersResponse?
+    var motifsLoading = false
+    var motifsError: String?
+    @ObservationIgnored var motifsDataID: String?
+    @ObservationIgnored var motifsGeneration = 0
+    @ObservationIgnored var motifsTask: Task<Void, Never>?
+    @ObservationIgnored var pendingSequenceEditorAfterSheet: SequenceDraft?
+    @ObservationIgnored var pendingCuratorAfterMotifs: Photo?
     var locations: LibraryLocations?
     var locationsBusy = false
     var locationsError: String?
@@ -86,13 +109,31 @@ final class LibraryModel {
     var openingBatchID: String?
     var previewPhoto: Photo? {
         didSet {
-            if oldValue?.id != previewPhoto?.id { cancelPreviewNavigation() }
+            guard oldValue?.id != previewPhoto?.id else { return }
+            cancelPreviewNavigation()
+            preloadPreviews(after: oldValue)
+            if previewPhoto == nil {
+                previewScope = nil
+                previewZoom = .fit
+                previewFocus = CGPoint(x: 0.5, y: 0.5)
+            }
         }
     }
     var isPreviewPaging = false
     var showingPhotoInfo = false {
         didSet { preferences.set(showingPhotoInfo, forKey: "showingPhotoInfo") }
     }
+    /// Downloads the full resolution of a cloud photo that stays on screen, so that 100% opens at once.
+    var fetchesViewedOriginals: Bool {
+        didSet { preferences.set(fetchesViewedOriginals, forKey: "fetchesViewedOriginals") }
+    }
+    let originalsDownload: OriginalsDownloadModel
+    /// The selected RAW files, and those of them that are not on this Mac.
+    private(set) var missingRAWFiles: (selection: [Int], missing: [Int])?
+    /// Grows when a RAW file may have reached this Mac, so that the photo menu checks again.
+    var rawFilesArrived = 0
+    /// Outlives the preview for a moment, so that opening it again shows the photo at once.
+    @ObservationIgnored let fullPictures = FullPictureStore()
     var photoInfoPositionReset = UUID()
     var showingPhotoCaption = false
     var previewPagingError: String?
@@ -106,7 +147,7 @@ final class LibraryModel {
     var searchQueryWasCached = false
     @ObservationIgnored var searchHistoryDataID: String?
     @ObservationIgnored var searchHistoryGeneration = 0
-    @ObservationIgnored private var activeSearchHistoryID: String?
+    @ObservationIgnored private(set) var activeSearchHistoryID: String?
     var isPreparingReference = false
     @ObservationIgnored private var referenceTask: Task<Void, Never>?
     @ObservationIgnored private var referenceRequest = UUID()
@@ -116,6 +157,25 @@ final class LibraryModel {
     private var savingSequence = false
     var isSaving: Bool { savingSequence || organizationBusy || annotationQueue.isSaving }
     let annotationQueue: AnnotationQueue
+    var edits = EditHistory()
+    /// Earlier and later places for Back and Forward.
+    var backPlaces: [GalleryPlace] = []
+    var forwardPlaces: [GalleryPlace] = []
+    /// The photos that paging stays within, when a preview opened on several selected photos.
+    var previewScope: [Int]?
+    var previewZoom = PreviewZoom.fit
+    /// The zoom that shows the open photo at 100%. The preview sets it, because it knows its own size.
+    var previewActualFactor = PreviewZoom.smallPhoto
+    /// The spot in the photo at the center of the zoomed preview, in unit coordinates.
+    @ObservationIgnored var previewFocus = CGPoint(x: 0.5, y: 0.5)
+    var advancesAfterGrading: Bool {
+        didSet { preferences.set(advancesAfterGrading, forKey: "advancesAfterGrading") }
+    }
+    var showingShortcuts = false
+    /// The gallery on screen answers questions about positions, which the model does not know.
+    @ObservationIgnored weak var galleryLayout: (any GalleryLayoutSource)?
+    /// Photos to select once a reload brings them back.
+    @ObservationIgnored private var revealAfterReload: Set<Int> = []
     var total = 0
     var nextOffset: Int?
     var errorMessage: String?
@@ -147,6 +207,9 @@ final class LibraryModel {
         self.service = connection
         annotationQueue = AnnotationQueue(client: client, service: connection, store: annotationStore)
         self.preferences = preferences
+        advancesAfterGrading = preferences.bool(forKey: "advancesAfterGrading")
+        originalsDownload = OriginalsDownloadModel(client: client)
+        fetchesViewedOriginals = preferences.object(forKey: "fetchesViewedOriginals") as? Bool ?? true
         showingPhotoInfo = preferences.bool(forKey: "showingPhotoInfo")
         searchOrder = preferences.string(forKey: "searchOrder").flatMap(PhotoSearchOrder.init(rawValue:))
             ?? (preferences.bool(forKey: "moreVariety") ? .variety : .closest)
@@ -155,10 +218,28 @@ final class LibraryModel {
         annotationQueue.didSave = { [weak self] updated, drained, rating, caption, flag in
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
         }
+        originalsDownload.arrived = { [weak self] in self?.rawFilesArrived += 1 }
     }
 
-    var selectedPhotos: [Photo] { photos.filter { selectedIDs.contains($0.id) } }
-    var selectedPhoto: Photo? { photos.first { $0.id == selectedID } }
+    /// The place of a photo in `photos`. Use it instead of a search, because views ask often.
+    func position(of id: Int) -> Int? { photoIndex.position(of: id, in: photos) }
+
+    var selectedPhotos: [Photo] { selectedIDs.compactMap(position(of:)).sorted().map { photos[$0] } }
+    var selectedPhoto: Photo? { selectedID.flatMap(position(of:)).map { photos[$0] } }
+
+    /// The photos that paging reaches next, the likeliest first.
+    @ObservationIgnored private(set) var previewNeighbours: [Photo] = []
+
+    private func preloadPreviews(after last: Photo?) {
+        // Several selected photos open as a set of their own, which paging stays within.
+        let shown = previewScope?.compactMap(position(of:)).map { photos[$0] }
+        func place(_ id: Int) -> Int? { shown.map { $0.firstIndex { $0.id == id } } ?? position(of: id) }
+        guard let previewPhoto, let index = place(previewPhoto.id) else { previewNeighbours = []; preloader.stop(); return }
+        let backwards = last.flatMap { place($0.id) }.map { $0 > index } ?? false
+        previewNeighbours = PreviewPreloader.neighbours(of: index, in: shown ?? photos, backwards: backwards)
+        preloader.show(previewPhoto, neighbours: previewNeighbours, client: client)
+    }
+
     var isSemanticSearch: Bool {
         switch source { case .search, .imageSearch, .similar: true; default: false }
     }
@@ -192,6 +273,9 @@ final class LibraryModel {
 
     var subtitle: String {
         if showingSequences { return sequenceFolderSummary(selectedSequenceFolderID) }
+        if let previewScope, let id = previewPhoto?.id, let index = previewScope.firstIndex(of: id) {
+            return "\(index + 1) of \(previewScope.count.formatted()) selected photos"
+        }
         switch source {
         case .search, .imageSearch: return "\(total.formatted()) matches across your archive"
         case .similar(_, let name, _): return "\(total.formatted()) photos related to \(name)"
@@ -232,10 +316,14 @@ final class LibraryModel {
                 throw ServiceConnectionError("The library connection changed. Reconnect to load its current contents.")
             }
             summary = libraryResult
+            // Places in another library lead nowhere here.
+            if libraryDataID != startingDataID { backPlaces = []; forwardPlaces = [] }
             libraryDataID = startingDataID
             if let startingDataID {
                 collapseTimelapses = preferences.bool(forKey: "collapseTimelapses.\(startingDataID)")
                 if timelapseDataID != startingDataID { timelapseGroups = []; timelapseDataID = nil }
+                if curatorDataID != startingDataID { curatorReport = nil; curatorDataID = nil }
+                if motifsDataID != startingDataID { motifClusters = nil; motifsDataID = nil }
             }
             if sequenceRevision == startingSequences { applySequenceLibrary(sequenceResult, dataID: startingDataID) }
             // Loading sidebar metadata must not replace a choice made while it was pending.
@@ -265,8 +353,9 @@ final class LibraryModel {
     }
 
     func navigate(to newSource: GallerySource, preservingSelection: Bool = false, retainingPhotos: Bool = false,
-                  filters: PhotoFilters? = nil, cachedSearchID: String? = nil) {
+                  filters: PhotoFilters? = nil, cachedSearchID: String? = nil, returningTo place: GalleryPlace? = nil) {
         guard service.isConnected else { refresh(); return }
+        if !preservingSelection, !retainingPhotos, place == nil { rememberPlace(before: newSource, filters: filters) }
         let reusableID = cachedSearchID ?? (Self.sameSearch(source, newSource) ? activeSearchHistoryID : nil)
         let searchDataID = service.identity?.dataId
         activeSearchHistoryID = nil
@@ -278,10 +367,12 @@ final class LibraryModel {
         let requestFilters = searchFilters
         let requestCollapse = collapseTimelapses
         cancelPreviewNavigation()
-        if !retainingPhotos { previewPhoto = nil; selectionAnchor = nil }
+        if !retainingPhotos { previewPhoto = nil; selectionAnchor = nil; revealAfterReload = [] }
         let previousSelection = preservingSelection ? selectedIDs : []
         let previousPrimary = preservingSelection ? selectedID : nil
         let previousOrder = preservingSelection ? photos.map(\.id) : []
+        // Staying in place needs every page down to that place, not only the first one.
+        let minimumCount = max(retainingPhotos ? photos.count : 0, place?.photoCount ?? 0)
         reloadingStarredAfterSave = retainingPhotos && newSource == .starred
         navigationRevision += 1
         generation += 1
@@ -292,7 +383,8 @@ final class LibraryModel {
         source = newSource
         showingSequences = false
         errorMessage = nil
-        notice = nil
+        // A reload in place follows an action, whose result the person may still be reading.
+        if !retainingPhotos { notice = nil }
         nextOffset = nil
         activeSequence = nil
         expandedPhotoTotal = nil
@@ -319,7 +411,7 @@ final class LibraryModel {
             let start = ContinuousClock.now
             do {
                 try requireServiceConnection()
-                let result: [Photo]
+                var result: [Photo]
                 var resultTotal: Int
                 var followingOffset: Int?
                 var expandedTotal: Int?
@@ -380,12 +472,25 @@ final class LibraryModel {
                     resultTotal = response.itemCount
                     followingOffset = response.nextOffset
                 }
+                let smartFilters = sequence?.smartFilters
+                while result.count < minimumCount, let offset = followingOffset, isPaged(newSource, smart: smartFilters != nil) {
+                    try Task.checkCancellation()
+                    try requireServiceConnection()
+                    let page = try await page(of: newSource, offset: offset, limit: 500, filters: smartFilters ?? requestFilters,
+                                              collapse: requestCollapse)
+                    guard !page.assets.isEmpty else { followingOffset = page.nextOffset; break }
+                    let existing = Set(result.map(\.id))
+                    result += page.assets.filter { !existing.contains($0.id) }
+                    resultTotal = page.total
+                    expandedTotal = page.expandedTotal
+                    followingOffset = page.nextOffset
+                }
                 try Task.checkCancellation()
                 guard generation == requestGeneration else { return }
                 activeSearchHistoryID = completedSearch?.historyId
                 searchQueryWasCached = completedSearch?.queryCached == true
-                let previousSelection = retainingPhotos ? selectedIDs : previousSelection
-                let previousPrimary = retainingPhotos ? selectedID : previousPrimary
+                let previousSelection = retainingPhotos ? selectedIDs : place?.selectedIDs ?? previousSelection
+                let previousPrimary = retainingPhotos ? selectedID : place?.selectedID ?? previousPrimary
                 let previousOrder = retainingPhotos ? photos.map(\.id) : previousOrder
                 photos = reconcilePhotoRead(result, read: read)
                 total = resultTotal
@@ -395,15 +500,35 @@ final class LibraryModel {
                 activeSequence = sequence
                 let available = Set(result.map(\.id))
                 let surviving = previousSelection.intersection(available)
-                if !surviving.isEmpty {
+                let revealed = revealAfterReload.intersection(available)
+                revealAfterReload = []
+                if !revealed.isEmpty {
+                    select(revealed)
+                } else if let previousPrimary, !available.contains(previousPrimary),
+                          let index = previousOrder.firstIndex(of: previousPrimary) {
+                    // The photo is gone, so its nearest neighbor takes over, within the selection if others remain.
+                    let candidates = surviving.isEmpty ? available : surviving
+                    let next = previousOrder.dropFirst(index + 1).first(where: candidates.contains)
+                        ?? previousOrder.prefix(index).last(where: candidates.contains) ?? result.first?.id
+                    if surviving.isEmpty { selectedID = next } else { setSelection(surviving, primary: next) }
+                    selectionRequest = UUID()
+                } else if !surviving.isEmpty {
                     setSelection(surviving, primary: previousPrimary)
-                } else if let previousPrimary, let index = previousOrder.firstIndex(of: previousPrimary) {
-                    selectedID = previousOrder.dropFirst(index + 1).first(where: available.contains)
-                        ?? previousOrder.prefix(index).last(where: available.contains) ?? result.first?.id
+                    if !retainingPhotos { selectionRequest = UUID() }
                 } else {
                     selectedID = result.first?.id
                 }
-                if let id = previewPhoto?.id { previewPhoto = photos.first(where: { $0.id == id }) ?? selectedPhoto }
+                if let scope = previewScope { previewScope = scope.filter(available.contains) }
+                if let id = previewPhoto?.id {
+                    previewPhoto = revealed.isEmpty ? photos.first(where: { $0.id == id }) ?? selectedPhoto : selectedPhoto
+                }
+                if let place {
+                    selectionRequest = UUID()
+                    // Only the photo that was open comes back in the preview, never its replacement.
+                    if place.previewing, let photo = selectedPhoto, photo.id == place.selectedID {
+                        previewPhoto = photo
+                    }
+                }
                 isLoading = false
                 log.info("Loaded \(result.count) photos in \(String(describing: start.duration(to: .now)), privacy: .public)")
             } catch {
@@ -432,7 +557,7 @@ final class LibraryModel {
         }
     }
 
-    private static func sameSearch(_ first: GallerySource, _ second: GallerySource) -> Bool {
+    static func sameSearch(_ first: GallerySource, _ second: GallerySource) -> Bool {
         switch (first, second) {
         case let (.search(a, _), .search(b, _)): a == b
         case let (.imageSearch(a, qa, _), .imageSearch(b, qb, _)): a.jpeg == b.jpeg && qa == qb
@@ -557,19 +682,12 @@ final class LibraryModel {
     @discardableResult
     func loadMore() -> Task<Void, Never>? {
         guard service.isConnected, !isLoading else { return nil }
-        switch source {
-        case .library, .starred, .timelapse, .importBatch: break
-        case .sequence where activeSequence?.smartFilters != nil: break
-        default: return nil
-        }
+        guard isPaged(source, smart: activeSequence?.smartFilters != nil) else { return nil }
         if isPaging { return pageTask }
         guard let offset = nextOffset else { return nil }
-        let date = selectedDate
-        let starred = source == .starred
+        let requestSource = source
         let requestFilters = activeSequence?.smartFilters ?? searchFilters
-        let requestCollapse: Bool = if case .library = source { collapseTimelapses } else { false }
-        let requestGroup: String? = if case .timelapse(let id) = source { id } else { nil }
-        let requestImport: String? = if case .importBatch(let id, _) = source { id } else { nil }
+        let requestCollapse = collapseTimelapses
         let requestGeneration = generation
         if let pageErrorMessage, errorMessage == pageErrorMessage { errorMessage = nil }
         pageErrorMessage = nil
@@ -579,9 +697,7 @@ final class LibraryModel {
             defer { finishPhotoRead(read) }
             do {
                 try requireServiceConnection()
-                let page = try await starred ? client.starred(offset: offset) : client.photos(
-                    date: date, offset: offset, filters: requestFilters,
-                    collapseTimelapses: requestCollapse, timelapseGroup: requestGroup, importID: requestImport)
+                let page = try await page(of: requestSource, offset: offset, filters: requestFilters, collapse: requestCollapse)
                 try Task.checkCancellation()
                 guard generation == requestGeneration else { return }
                 let existing = Set(photos.map(\.id))
@@ -600,8 +716,33 @@ final class LibraryModel {
         return pageTask
     }
 
-    func showSequences(folderID: String? = nil) {
+    private func isPaged(_ source: GallerySource, smart: Bool) -> Bool {
+        switch source {
+        case .library, .starred, .timelapse, .importBatch: true
+        case .sequence: smart
+        case .search, .imageSearch, .similar: false
+        }
+    }
+
+    /// A later page of the photos in a gallery.
+    private func page(of source: GallerySource, offset: Int, limit: Int = 250, filters: PhotoFilters,
+                      collapse: Bool) async throws -> PhotoPage {
+        switch source {
+        case .starred: try await client.starred(offset: offset)
+        case .library(let date):
+            try await client.photos(date: date, offset: offset, limit: limit, filters: filters, collapseTimelapses: collapse)
+        case .timelapse(let id):
+            try await client.photos(date: nil, offset: offset, limit: limit, filters: filters, timelapseGroup: id)
+        case .importBatch(let id, _):
+            try await client.photos(date: nil, offset: offset, limit: limit, filters: filters, importID: id)
+        case .sequence, .search, .imageSearch, .similar:
+            try await client.photos(date: nil, offset: offset, limit: limit, filters: filters)
+        }
+    }
+
+    func showSequences(folderID: String? = nil, returning: Bool = false) {
         guard service.isConnected else { return }
+        if !returning { rememberPlace(beforeSequences: folderID) }
         cancelPreviewNavigation()
         navigationRevision += 1
         generation += 1
@@ -623,7 +764,7 @@ final class LibraryModel {
         else {
             Task { await refreshCatalogSummary() }
             if showingSequences { Task { await refreshSequences() } }
-            else { navigate(to: source, filters: searchFilters) }
+            else { navigate(to: source, preservingSelection: true, retainingPhotos: true, filters: searchFilters) }
         }
     }
 
@@ -652,6 +793,14 @@ final class LibraryModel {
         guard !service.isConnected else { return }
         timelapseGeneration += 1
         timelapseBusy = false
+        curatorGeneration += 1
+        curatorTask?.cancel()
+        curatorTask = nil
+        curatorLoading = false
+        motifsGeneration += 1
+        motifsTask?.cancel()
+        motifsTask = nil
+        motifsLoading = false
         cancelPreviewNavigation()
         annotationQueue.connectionLost()
         editingRevision += 1
@@ -675,13 +824,13 @@ final class LibraryModel {
     func setSelection(_ ids: Set<Int>, primary: Int? = nil) {
         selectedIDs = ids
         selectedID = primary.flatMap { ids.contains($0) ? $0 : nil }
-            ?? selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? photos.first(where: { ids.contains($0.id) })?.id
+            ?? selectedID.flatMap { ids.contains($0) ? $0 : nil } ?? ids.compactMap(position(of:)).min().map { photos[$0].id }
     }
 
     func selectPhoto(_ id: Int, extending: Bool = false, toggling: Bool = false) {
-        guard let index = photos.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = position(of: id) else { return }
         if extending, let anchor = selectionAnchor ?? selectedID,
-           let start = photos.firstIndex(where: { $0.id == anchor }) {
+           let start = position(of: anchor) {
             let range = Set(photos[min(start, index)...max(start, index)].map(\.id))
             setSelection(toggling ? selectedIDs.union(range) : range, primary: id)
             selectionAnchor = anchor
@@ -698,24 +847,65 @@ final class LibraryModel {
     }
 
     func stepPhoto(by offset: Int, extending: Bool = false) {
-        if previewPhoto != nil { movePreview(by: offset); return }
-        guard let selectedID, let index = photos.firstIndex(where: { $0.id == selectedID }),
-              photos.indices.contains(index + offset) else { return }
+        if previewPhoto != nil {
+            if !canMovePreview(by: offset) { reportEdge(offset) } else { movePreview(by: offset) }
+            return
+        }
+        guard let selectedID, let index = position(of: selectedID) else {
+            if let photo = offset > 0 ? photos.first : photos.last { selectPhoto(photo.id) }
+            return
+        }
+        guard photos.indices.contains(index + offset) else {
+            if offset > 0, nextOffset != nil { loadMore() } else { reportEdge(offset) }
+            return
+        }
         selectPhoto(photos[index + offset].id, extending: extending)
+    }
+
+    /// Selects photos that are already in the gallery and brings them into view.
+    func select(_ ids: Set<Int>) {
+        setSelection(ids)
+        selectionAnchor = selectedID
+        selectionRequest = UUID()
+    }
+
+    /// An edit can move a photo in or out of these galleries.
+    private var reloadsAfterEdits: Bool {
+        source == .starred || activeSequence?.smartFilters != nil || !searchFilters.isEmpty
+    }
+
+    /// Shows the photos that an undo changed, in the preview when one of them was open there.
+    func reveal(_ changed: [Photo]) {
+        let ids = Set(changed.map(\.id))
+        let visible = photos.filter { ids.contains($0.id) }
+        guard visible.count == ids.count else {
+            // A filter can hide the photo until the saved change brings it back.
+            if reloadsAfterEdits { revealAfterReload = ids }
+            return
+        }
+        if previewPhoto != nil {
+            guard visible.count == 1, previewPhoto?.id != visible[0].id else { return }
+            if previewScope?.contains(visible[0].id) == false { previewScope = nil }
+            showInPreview(visible[0])
+        } else if !visible.isEmpty { select(ids) }
     }
 
     func rateSelection(_ rating: Int) { annotate(ids: gradingPhotos.map(\.id), rating: rating) }
 
+    /// The photos that an action applies to: the one in the preview, or the gallery selection.
     var gradingPhotos: [Photo] { previewPhoto.map { [$0] } ?? selectedPhotos }
 
     func flagSelection(_ action: PhotoFlag) {
-        let targets = gradingPhotos
+        let before = gradingPhotos
+        guard service.isConnected, !before.isEmpty else { return }
         for flag in [PhotoFlag.unmarked, .pick, .reject] {
-            let ids = targets.filter { photo in
+            let photos = before.filter { photo in
                 Self.nextFlag(current: photo.flag ?? .unmarked, action: action) == flag
-            }.map(\.id)
-            if !ids.isEmpty { annotate(ids: ids, flag: flag) }
+            }
+            if !photos.isEmpty { guard write(photos, flag: flag) else { return } }
         }
+        // One key press is one undo step, also when it gives photos different flags.
+        record(before) { .flag(before: $0, after: $1) }
     }
 
     static func nextFlag(current: PhotoFlag, action: PhotoFlag) -> PhotoFlag {
@@ -733,16 +923,46 @@ final class LibraryModel {
             errorMessage = "The selected photos are no longer visible. Select them again before saving."
             return
         }
-        guard annotationQueue.enqueue(photos: selected, rating: rating, caption: caption, flag: flag) else { return }
+        guard write(selected, rating: rating, caption: caption, flag: flag) else { return }
+        if rating != nil { record(selected) { .rating(before: $0, after: $1) } }
+        if caption != nil { record(selected) { .caption(before: $0, after: $1) } }
+        if flag != nil { record(selected) { .flag(before: $0, after: $1) } }
+    }
+
+    /// Saves an edit and shows it at once. The photos do not have to be in the gallery.
+    func write(_ targets: [Photo], rating: Int? = nil, caption: String? = nil, flag: PhotoFlag? = nil) -> Bool {
+        guard annotationQueue.enqueue(photos: targets, rating: rating, caption: caption, flag: flag) else { return false }
         invalidateStarredPage()
         photos = annotationQueue.overlay(photos)
         if let previewPhoto { self.previewPhoto = annotationQueue.overlay([previewPhoto]).first }
+        return true
+    }
+
+    /// Keeps the values from before an edit, and those that the edit gave.
+    private func record(_ before: [Photo], _ change: ([Photo], [Photo]) -> EditStep.Change) {
+        guard let dataID = service.identity?.dataId else { return }
+        let after = annotationQueue.overlay(before)
+        let changed = zip(before, after).filter {
+            ($0.rating ?? 0) != ($1.rating ?? 0) || ($0.flag ?? .unmarked) != ($1.flag ?? .unmarked) || ($0.caption ?? "") != ($1.caption ?? "")
+        }
+        guard !changed.isEmpty else { return }
+        edits.record(EditStep(change: change(changed.map(\.0), changed.map(\.1)), dataID: dataID))
+    }
+
+    /// Text typed for a photo is kept when the person moves on without pressing Return.
+    func saveCaption(_ caption: String, for photo: Photo) {
+        guard workspaceWritable, caption != (photo.caption ?? ""), write([photo], caption: caption) else { return }
+        record([photo]) { .caption(before: $0, after: $1) }
     }
 
     func retryAnnotations() { annotationQueue.retry() }
 
     func discardAnnotations() {
-        if annotationQueue.discard() { refresh() }
+        guard annotationQueue.discard() else { return }
+        // Undo would bring back values that the library never saved.
+        edits.clear()
+        // The gallery still shows the discarded values, so it cannot stay in place.
+        if showingSequences { refresh() } else { navigate(to: source, preservingSelection: true, filters: searchFilters) }
     }
 
     private func invalidateStarredPage() {
@@ -781,27 +1001,39 @@ final class LibraryModel {
             if flag { result.flag = replacement.flag }
             return result
         })
-        if let previewPhoto, let updated = photos.first(where: { $0.id == previewPhoto.id }) { self.previewPhoto = updated }
+        if let previewPhoto, let updated = position(of: previewPhoto.id).map({ photos[$0] }) { self.previewPhoto = updated }
         invalidateStarredPage()
         if drained {
-            if !showingSequences && (source == .starred || activeSequence?.smartFilters != nil || !searchFilters.isEmpty) {
+            if !showingSequences && reloadsAfterEdits {
                 navigate(to: source, preservingSelection: true, retainingPhotos: true)
             }
             if sequences.contains(where: { $0.smartFilters != nil }) { Task { await refreshSequences() } }
-            showNotice("Edits saved")
         }
     }
 
     func beginEditing() {
-        let ids = selectedPhotos.map(\.id)
-        guard service.isConnected, !ids.isEmpty, !editingBusy else { return }
+        let ids = gradingPhotos.map(\.id)
+        guard service.isConnected, !ids.isEmpty, !editingBusy,
+              let dataID = service.identity?.dataId else { return }
+        guard libraryDataID == nil || libraryDataID == dataID else {
+            errorMessage = "These photos belong to another library. Reconnect there before editing."
+            return
+        }
+        guard editingDataID == nil || editingDataID == dataID else {
+            editingErrorMessage = "These editing batches belong to another library. Reconnect there before continuing."
+            errorMessage = editingErrorMessage
+            return
+        }
         editingBusy = true
+        editingRevision += 1
+        let revision = editingRevision
         Task {
             defer { editingBusy = false }
             do {
                 try requireServiceConnection()
-                let batch = try await client.beginEditing(ids: ids)
-                editingDataID = service.identity?.dataId
+                let batch = try await client.beginEditing(ids: ids, expectedDataID: dataID)
+                guard service.isConnected, service.identity?.dataId == dataID, editingRevision == revision else { return }
+                editingDataID = dataID
                 batches.insert(batch, at: 0)
                 openingBatchID = batch.id
                 showingEditing = true
@@ -810,14 +1042,14 @@ final class LibraryModel {
     }
 
     var canTrashSelection: Bool {
-        workspaceWritable && !selectedPhotos.isEmpty && selectedPhotos.count <= 500
+        workspaceWritable && !gradingPhotos.isEmpty && gradingPhotos.count <= 500
             && !trashBusy && !trashBatches.contains(where: \.transferring)
             && !annotationQueue.hasPendingEdits && !batches.contains(where: \.transferring)
     }
 
     func requestTrashSelection() {
         guard canTrashSelection, let dataID = service.identity?.dataId else { return }
-        trashSelection = PhotoTrashSelection(photos: selectedPhotos, dataID: dataID)
+        trashSelection = PhotoTrashSelection(photos: gradingPhotos, dataID: dataID)
     }
 
     func moveSelectionToTrash(_ selected: PhotoTrashSelection? = nil) {
@@ -867,7 +1099,9 @@ final class LibraryModel {
             guard service.identity?.dataId == dataID else { return }
             summary = result
             await refreshSequences()
-            if !showingSequences { navigate(to: source, preservingSelection: true, filters: searchFilters) }
+            if !showingSequences {
+                navigate(to: source, preservingSelection: true, retainingPhotos: true, filters: searchFilters)
+            }
         } catch { trashError = error.localizedDescription }
     }
 
@@ -1006,8 +1240,58 @@ final class LibraryModel {
     func previewSelection() {
         guard service.isConnected, let photo = selectedPhoto else { return }
         if let group = photo.timelapse { openTimelapse(group.id); return }
-        selectPhoto(photo.id)
+        if selectedIDs.count > 1 {
+            // Several selected photos open as a set to page through, and stay selected afterwards.
+            previewScope = selectedPhotos.map(\.id)
+            selectionRequest = UUID()
+        } else { selectPhoto(photo.id) }
         previewPhoto = photo
+    }
+
+    private func showInPreview(_ photo: Photo) {
+        previewPhoto = photo
+        if let previewScope {
+            setSelection(Set(previewScope), primary: photo.id)
+            selectionRequest = UUID()
+        } else { selectPhoto(photo.id) }
+    }
+
+    var selectedRAWPhotos: [Photo] { gradingPhotos.filter(\.isRAW) }
+
+    var canDownloadSelection: Bool {
+        service.isConnected && (1...OriginalsDownloadModel.maximum).contains(selectedRAWPhotos.count)
+    }
+
+    /// Finds which of the selected RAW files still need a download.
+    func checkSelectedRAWFiles() async {
+        let ids = selectedRAWPhotos.map(\.id)
+        if missingRAWFiles?.selection != ids { missingRAWFiles = nil }
+        guard canDownloadSelection, let states = try? await client.originals(ids), !Task.isCancelled else { return }
+        missingRAWFiles = (ids, states.filter { $0.originalIsLocal != true }.map(\.assetId))
+    }
+
+    var downloadSelectionTitle: String {
+        let ids = selectedRAWPhotos.map(\.id)
+        guard let known = missingRAWFiles, known.selection == ids, !ids.isEmpty else { return "Download RAW to this Mac" }
+        if known.missing.isEmpty { return ids.count == 1 ? "RAW is on this Mac" : "All \(ids.count) RAW files are on this Mac" }
+        return ids.count == 1 ? "Download RAW to this Mac"
+            : "Download \(known.missing.count) RAW \(known.missing.count == 1 ? "file" : "files") to this Mac"
+    }
+
+    var selectedRAWFilesAreLocal: Bool {
+        missingRAWFiles.map { $0.missing.isEmpty && $0.selection == selectedRAWPhotos.map(\.id) } ?? false
+    }
+
+    /// Copies the selected RAW files from the cloud to this Mac before the user needs them.
+    func downloadSelection() {
+        guard canDownloadSelection, let dataID = service.identity?.dataId else { return }
+        let ids = selectedRAWPhotos.map(\.id)
+        Task {
+            // A file can arrive after the menu opened, and one on a disk of this Mac needs no copy.
+            await checkSelectedRAWFiles()
+            let missing = missingRAWFiles.flatMap { $0.selection == ids ? $0.missing : nil } ?? ids
+            if missing.isEmpty { showNotice(downloadSelectionTitle) } else { originalsDownload.start(missing, dataID: dataID) }
+        }
     }
 
     func togglePreview() {
@@ -1015,24 +1299,29 @@ final class LibraryModel {
     }
 
     func canMovePreview(by offset: Int) -> Bool {
-        guard !isPreviewPaging, [-1, 1].contains(offset), let id = previewPhoto?.id,
-              let index = photos.firstIndex(where: { $0.id == id }) else { return false }
+        guard !isPreviewPaging, [-1, 1].contains(offset), let id = previewPhoto?.id else { return false }
+        if let previewScope {
+            return previewScope.firstIndex(of: id).map { previewScope.indices.contains($0 + offset) } ?? false
+        }
+        guard let index = position(of: id) else { return false }
         if photos.indices.contains(index + offset) { return true }
         guard offset == 1, index == photos.count - 1, nextOffset != nil,
               service.isConnected, !isLoading else { return false }
-        switch source {
-        case .library, .starred, .timelapse, .importBatch: return true
-        default: return false
-        }
+        return isPaged(source, smart: activeSequence?.smartFilters != nil)
     }
 
     func movePreview(by offset: Int) {
-        guard canMovePreview(by: offset), let anchor = previewPhoto?.id,
-              let index = photos.firstIndex(where: { $0.id == anchor }) else { return }
+        guard canMovePreview(by: offset), let anchor = previewPhoto?.id else { return }
+        if let previewScope {
+            guard let index = previewScope.firstIndex(of: anchor),
+                  let photo = position(of: previewScope[index + offset]).map({ photos[$0] }) else { return }
+            showInPreview(photo)
+            return
+        }
+        guard let index = position(of: anchor) else { return }
         previewPagingError = nil
         if photos.indices.contains(index + offset) {
-            previewPhoto = photos[index + offset]
-            if let id = previewPhoto?.id { selectPhoto(id) }
+            showInPreview(photos[index + offset])
             return
         }
         guard let page = loadMore() else { return }
@@ -1061,15 +1350,14 @@ final class LibraryModel {
                 return
             }
             // The gallery may have changed positions while loading; resolve the anchor again.
-            guard let current = photos.firstIndex(where: { $0.id == anchor }),
+            guard let current = position(of: anchor),
                   photos.indices.contains(current + 1) else {
                 previewPagingError = nextOffset == nil
                     ? "You have reached the end of these results."
                     : "The next page did not contain another photo. Retry to continue."
                 return
             }
-            previewPhoto = photos[current + 1]
-            if let id = previewPhoto?.id { selectPhoto(id) }
+            showInPreview(photos[current + 1])
         }
     }
 
@@ -1082,14 +1370,20 @@ final class LibraryModel {
     }
 
     func resizeThumbnails(by delta: Double) {
-        minimumColumnWidth = min(420, max(190, minimumColumnWidth + delta))
+        resizeThumbnails(to: minimumColumnWidth + delta)
+    }
+
+    func resizeThumbnails(to width: Double) {
+        minimumColumnWidth = min(420, max(190, width))
         preferences.set(minimumColumnWidth, forKey: "minimumColumnWidth")
     }
 
     func addSelected(to sequence: PhotoSequence) {
-        guard sequence.smartFilters == nil else { return }
-        let selected = selectedPhotos
-        guard workspaceWritable, let dataID = service.identity?.dataId, !selected.isEmpty, !isSaving else { return }
+        add(gradingPhotos, to: sequence)
+    }
+
+    func add(_ selected: [Photo], to sequence: PhotoSequence) {
+        guard workspaceWritable, sequence.smartFilters == nil, let dataID = service.identity?.dataId, !selected.isEmpty, !isSaving else { return }
         savingSequence = true
         Task {
             defer { savingSequence = false }
@@ -1113,7 +1407,8 @@ final class LibraryModel {
                     remaining = remaining.dropFirst(batch.count)
                 }
                 await refreshSequences()
-                showNotice(added == 0 ? "Already in \(sequence.name)" : "Added to \(sequence.name)")
+                showNotice(added == 0 ? "Already in \(sequence.name)"
+                           : "Added \(added == 1 ? "1 photo" : "\(added.formatted()) photos") to \(sequence.name)")
             } catch { present(error) }
         }
     }
@@ -1126,14 +1421,16 @@ final class LibraryModel {
         sequenceDraft(editing: editing, addingPhotos: adding.map { [$0] } ?? [])
     }
 
-    func sequenceDraft(editing: PhotoSequence? = nil, addingPhotos: [Photo], folderID: String? = nil) -> SequenceDraft {
+    func sequenceDraft(editing: PhotoSequence? = nil, addingPhotos: [Photo], folderID: String? = nil,
+                       sourceDataID: String? = nil) -> SequenceDraft {
         let identities = addingPhotos.map { "\($0.provider ?? ""):\($0.remotePath)" }
         let key = editing.map { "sequence:\($0.id)" }
             ?? ((identities.isEmpty ? "new" : "photos:" + identities.joined(separator: "\n")) + (folderID.map { "\nfolder:\($0)" } ?? ""))
         if let draft = sequenceDrafts[key] { return draft }
         // Retained source objects belong to the library that supplied the view,
         // even if a new connection is ready before its metadata has loaded.
-        let dataID = editing != nil || !addingPhotos.isEmpty || folderID != nil ? libraryDataID : service.identity?.dataId ?? libraryDataID
+        let dataID = sourceDataID
+            ?? (editing != nil || !addingPhotos.isEmpty || folderID != nil ? libraryDataID : service.identity?.dataId ?? libraryDataID)
         let draft = SequenceDraft(key: key, endpoint: client.baseURL,
             dataID: dataID, editing: editing, adding: addingPhotos, folderID: folderID)
         sequenceDrafts[key] = draft
@@ -1155,7 +1452,7 @@ final class LibraryModel {
     }
 
     func openSequenceEditorForSelection() {
-        sequenceEditor = sequenceDraft(addingPhotos: selectedPhotos)
+        sequenceEditor = sequenceDraft(addingPhotos: gradingPhotos)
     }
 
     func discardSequenceDraft(_ draft: SequenceDraft) {
@@ -1175,6 +1472,8 @@ final class LibraryModel {
     func reconnectSheets() async {
         await start()
         if service.isConnected, showingEditing { await refreshEditing() }
+        if service.isConnected, showingMotifs { await loadMotifs() }
+        if service.isConnected, showingCurator, let photo = curatorPhoto { await loadCuratorReport(for: photo) }
     }
 
     // Retained for non-sheet callers; the same draft makes partial-save retries safe.
@@ -1321,6 +1620,7 @@ final class LibraryModel {
         guard activeSequence?.smartFilters == nil else { return }
         guard service.isConnected, let sequence = activeSequence,
               let item = sequence.items?.first(where: { $0.asset?.id == selectedID }), !isSaving else { return }
+        let following = photos.drop { $0.id != selectedID }.dropFirst().first?.id
         savingSequence = true
         Task {
             let read = beginPhotoRead()
@@ -1333,7 +1633,9 @@ final class LibraryModel {
                     activeSequence = updated
                     photos = reconcilePhotoRead(updated.items?.compactMap(\.asset) ?? [], read: read)
                     total = updated.itemCount
-                    selectedID = photos.first?.id
+                    let next = photos.firstIndex { $0.id == following } ?? photos.indices.last
+                    selectedID = next.map { photos[$0].id }
+                    selectionRequest = UUID()
                 }
                 await refreshSequences()
             } catch { present(error) }
@@ -1454,9 +1756,16 @@ extension ProcessInfo {
         return dayOfMonthFormatter.string(from: date)
     }
 
+    /// Every cell asks for this twice each time it appears, and a scroll shows the same few days.
+    private static var days: [String: String] = [:]
+
     static func day(_ value: String?) -> String {
-        guard let value, let date = dayParser.date(from: value) else { return "Date unavailable" }
-        return shortFormatter.string(from: date)
+        guard let value else { return "Date unavailable" }
+        if let known = days[value] { return known }
+        guard let date = dayParser.date(from: value) else { return "Date unavailable" }
+        let text = shortFormatter.string(from: date)
+        days[value] = text
+        return text
     }
 
     static func fullDay(_ value: String) -> String {

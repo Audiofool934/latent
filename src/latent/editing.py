@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from posixpath import commonpath
 from typing import Any
@@ -16,11 +17,11 @@ from uuid import UUID, uuid4
 
 from .archive_copies import ArchiveCopies, ArchivedEditingSource
 from .errors import ConfigurationError
-from .filesystem import FilesystemEditingSource
+from .filesystem import FilesystemEditingSource, LocalCopySource
 from .folder_output import copy_finished_photo
 from .folder_output import destination as output_destination
 from .locations import LocationsStore, check_folder, contained_path
-from .provider import CloudDriveCatalog, CloudDriveRangeSource
+from .provider import CloudDriveCatalog, CloudDriveRangeSource, cloud_client
 from .workspace import utc_now, write_workspace_export
 
 CHUNK_SIZE = 4 * 1024 * 1024
@@ -56,11 +57,8 @@ class EditingCloud:
         ]
 
     def _entries(self, parent: str):
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), parent) as client:
             return list(client.get_sub_files(parent, force_refresh=True))
-        finally:
-            client.close()
 
     def ensure_folder(self, parent: str, name: str) -> str:
         destination = str(PurePosixPath(parent) / name)
@@ -69,11 +67,8 @@ class EditingCloud:
             if not existing.isDirectory:
                 raise ConfigurationError(f"A file blocks the upload folder: {destination}")
             return destination
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             client.create_folder(parent, name)
-        finally:
-            client.close()
         if not any(e.name == name and e.isDirectory for e in self._entries(parent)):
             raise ConfigurationError(f"CloudDrive has not confirmed the folder: {destination}")
         return destination
@@ -88,41 +83,39 @@ class EditingCloud:
             if self.verified(destination, local.stat().st_size, expected):
                 return
             raise ConfigurationError(f"Upload exists but is not verified yet: {destination}")
-        client = CloudDriveCatalog()._client()
-        handle = 0
-        try:
-            handle = client.create_file(str(remote.parent), remote.name)
-            if handle <= 0:
-                raise ConfigurationError("CloudDrive could not create the upload")
-            offset = 0
-            with local.open("rb") as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    if client.write_to_file(handle, offset, chunk) != len(chunk):
-                        raise ConfigurationError("CloudDrive did not accept the complete upload")
-                    offset += len(chunk)
-            if not client.close_file(handle):
-                raise ConfigurationError("CloudDrive could not close the upload")
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             handle = 0
-        finally:
-            if handle:
-                client.close_file(handle)
-            client.close()
+            try:
+                handle = client.create_file(str(remote.parent), remote.name)
+                if handle <= 0:
+                    raise ConfigurationError("CloudDrive could not create the upload")
+                offset = 0
+                with local.open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        if client.write_to_file(handle, offset, chunk) != len(chunk):
+                            raise ConfigurationError(
+                                "CloudDrive did not accept the complete upload"
+                            )
+                        offset += len(chunk)
+                if not client.close_file(handle):
+                    raise ConfigurationError("CloudDrive could not close the upload")
+                handle = 0
+            finally:
+                if handle:
+                    client.close_file(handle)
 
     def verified(self, destination: str, size: int, expected: dict[str, str]) -> bool:
         remote = PurePosixPath(destination)
         entry = next((e for e in self._entries(str(remote.parent)) if e.name == remote.name), None)
         if entry is None or not entry.isCloudFile or entry.isLocal or int(entry.size) != size:
             return False
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             tasks = client.get_upload_file_list().uploadFiles
             if any(
                 task.destPath in {destination, str(remote.parent)} and task.statusEnum not in {5, 6}
                 for task in tasks
             ):
                 return False
-        finally:
-            client.close()
         hashes = {str(k): str(v).lower() for k, v in entry.fileHashes.items()}
         supported = set(hashes) & {"1", "2"}
         return bool(supported) and all(hashes[key] == expected[key] for key in supported)
@@ -146,6 +139,8 @@ class EditingManager:
         self.files_dir = files_dir.expanduser().resolve() if files_dir is not None else None
         self.cloud = cloud or EditingCloud()
         self.locations = locations
+        # Finds a verified copy of a cloud original that viewing already brought to this Mac.
+        self.local_copy: Callable[[dict[str, Any]], Path | None] = lambda _item: None
         self.verification_timeout = verification_timeout
         self.verification_interval = verification_interval
         if locations:
@@ -421,14 +416,12 @@ class EditingManager:
         for item in batch["items"]:
             if item["downloaded"]:
                 continue
-            provider = self._input_provider(item)
+            provider = self.original_source(item)
             source = provider.source(item["remote_path"])
             if source.asset.fingerprint != item["fingerprint"]:
                 raise ConfigurationError(f"Archive file changed since indexing: {item['name']}")
             destination = folder / item["local_path"]
-            item["original_hashes"] = self._download_file(
-                source, destination, batch, track_progress=True
-            )
+            item["original_hashes"] = self._copy_original(item, source, destination, batch)
             for sidecar in provider.sidecars(item["remote_path"]):
                 sidecar_source = provider.source(sidecar)
                 target = (
@@ -445,7 +438,21 @@ class EditingManager:
         batch.update(status="ready", error=None)
         self._checkpoint(batch)
 
-    def _input_provider(self, item: dict) -> Any:
+    def _copy_original(
+        self, item: dict[str, Any], source: Any, destination: Path, batch: dict[str, Any]
+    ) -> dict[str, str]:
+        if (copy := self.local_copy(item)) is not None:
+            expected = getattr(source, "expected_hashes", source.asset.file_hashes)
+            local = LocalCopySource(copy, source.asset, expected)
+            try:
+                return self._download_file(local, destination, batch, track_progress=True)
+            except (OSError, ConfigurationError):
+                # The copy left the cache meanwhile. The archive still has the original.
+                self._checkpoint(batch)
+        return self._download_file(source, destination, batch, track_progress=True)
+
+    def original_source(self, item: dict) -> Any:
+        """Where to read an original: its folder, a verified archive copy, or the cloud."""
         source = item.get("source")
         if source and source.get("folder"):
             # Refresh the root after an explicit reconnect; imported identities stay stable.

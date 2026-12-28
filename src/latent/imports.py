@@ -7,28 +7,30 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from uuid import UUID, uuid4
 
 from .archive_copies import ArchiveCopies
 from .editing import EditingCloud, file_hashes
-from .errors import ConfigurationError
+from .errors import CloudUnavailableError, ConfigurationError
 from .filesystem import filesystem_asset, range_source
 from .folder_output import copy_finished_photo, sha256
 from .folder_output import destination as copy_destination
 from .formats import (
-    DXO_EXPORT_SUFFIX,
-    JPEG_EXTENSIONS,
+    CAMERA_PICTURE_EXTENSIONS,
+    EXPORT_SUFFIX,
     PHOTO_EXTENSIONS,
     RAW_PHOTO_EXTENSIONS,
     SIDECAR_EXTENSIONS,
     is_derivative,
 )
 from .locations import LocationsStore, check_folder, contained_path, folder_identity, row_asset
+from .originals import is_temporary
 from .preview import PreviewPipeline
 from .sequence_links import filename
 from .storage import CacheManager, StateStore
@@ -40,6 +42,24 @@ SCAN_STOPPED = (
 )
 # A batch has no inventory until its folder scan finishes.
 SCAN_STATUSES = {"scanning", "canceling", "scan_failed"}
+
+
+# A slow upload is not a failure, so a larger file gets more time for its cloud confirmation.
+_CONFIRMATION_BYTES = 32 * 1024 * 1024
+# Most of the time for a small preview is the wait for the cloud. Drives limit connections,
+# and the viewer needs some as well, so this stays low.
+CLOUD_PREVIEW_WORKERS = 2
+
+
+def move_to_trash(path: Path) -> None:
+    """Move one file to the macOS Trash, where the user can still put it back."""
+    result = subprocess.run(
+        ["/usr/bin/trash", "-s", str(path)], capture_output=True, text=True, timeout=120
+    )
+    if result.returncode or path.exists():
+        reason = re.search(r'Code=-?\d+ "([^"]+)"', result.stderr)
+        detail = reason.group(1) if reason else result.stderr.strip() or "no reason given"
+        raise ConfigurationError(f"macOS could not move {path.name} to the Trash: {detail}")
 
 
 class ImportPaused(Exception):
@@ -56,6 +76,7 @@ class ImportManager:
         locations: LocationsStore,
         *,
         cloud=None,
+        trash=move_to_trash,
         verification_timeout: float = 90,
         verification_interval: float = 3,
     ) -> None:
@@ -63,6 +84,7 @@ class ImportManager:
         self.path = locations.path.parent / "imports.sqlite"
         self.copies = ArchiveCopies(locations.state_dir)
         self.cloud = cloud or EditingCloud()
+        self.trash = trash
         self.verification_timeout = verification_timeout
         self.verification_interval = verification_interval
         self.lock = threading.RLock()
@@ -102,6 +124,16 @@ class ImportManager:
                     db.execute(
                         f"ALTER TABLE batches ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
                     )
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(files)")}
+            if "local_state" not in columns:
+                db.execute(
+                    "ALTER TABLE files ADD COLUMN local_state TEXT NOT NULL DEFAULT 'present'"
+                )
+                db.execute("ALTER TABLE files ADD COLUMN local_error TEXT")
+            # Every file left is still complete, so the user can simply start again.
+            db.execute(
+                "UPDATE batches SET status='archived',current_path='' WHERE status='releasing'"
+            )
             db.execute(
                 "UPDATE batches SET status='interrupted', "
                 "error='Import interrupted. Resume when the source is available.' "
@@ -203,11 +235,16 @@ class ImportManager:
             skipped=sum(i["archive_state"] == "skipped" for i in items),
             copied=sum(i["archive_state"] == "copied" for i in items),
             archived_bytes=sum(i["size_bytes"] for i in items if i["archive_state"] == "verified"),
+            released=sum(i["local_state"] == "released" for i in items),
+            released_bytes=sum(i["size_bytes"] for i in items if i["local_state"] == "released"),
             undated=sum(i["role"] == "photo" and not i["capture_day"] for i in items),
             failures=[
-                {"name": i["name"], "message": i["archive_error"] or i["preview_error"]}
+                {
+                    "name": i["name"],
+                    "message": i["archive_error"] or i["preview_error"] or i["local_error"],
+                }
                 for i in items
-                if i["archive_error"] or i["preview_error"]
+                if i["archive_error"] or i["preview_error"] or i["local_error"]
             ][:12],
             extensions=dict(Counter(i["extension"] for i in items)),
         )
@@ -465,7 +502,7 @@ class ImportManager:
                     if not path.is_file():
                         continue
                     included.append((path, name, path.suffix.lower().lstrip("."), info))
-                # A camera JPEG beside a RAW of the same name is the same shot; the RAW shows it.
+                # A camera JPEG or HEIF beside a RAW of the same name is the same shot.
                 raw_stems = {
                     path.stem.casefold()
                     for path, _, ext, _ in included
@@ -474,7 +511,7 @@ class ImportManager:
                 for path, name, ext, info in included:
                     role = (
                         "pair"
-                        if ext in JPEG_EXTENSIONS and path.stem.casefold() in raw_stems
+                        if ext in CAMERA_PICTURE_EXTENSIONS and path.stem.casefold() in raw_stems
                         else "derivative"
                         if ext in PHOTO_EXTENSIONS - RAW_PHOTO_EXTENSIONS
                         and is_derivative(path.stem)
@@ -660,6 +697,13 @@ class ImportManager:
                     )
                 check_folder(batch["destination"])
                 phase = "archive"
+            elif action == "release":
+                if batch["status"] != "archived" or not (batch["destination"] or {}).get("cloud"):
+                    raise ValueError(
+                        "Only originals with a verified cloud copy can leave this Mac. "
+                        "Finish the cloud archive first"
+                    )
+                phase = "release"
             elif action == "resume":
                 phase = batch["phase"]
             else:
@@ -668,8 +712,8 @@ class ImportManager:
             self.active_id = identifier
             self._update(
                 identifier,
-                phase=phase,
-                status="indexing" if phase == "preview" else "archiving",
+                phase="archive" if phase == "release" else phase,
+                status={"preview": "indexing", "archive": "archiving"}.get(phase, "releasing"),
                 error=None,
                 current_path="",
             )
@@ -680,6 +724,19 @@ class ImportManager:
             return self.get(identifier)
 
     def _run(self, identifier: str, phase: str) -> None:
+        if phase == "release":
+            # The archive stays complete whatever happens here, so the batch stays archived.
+            error = None
+            try:
+                error = self._release(identifier)
+            except ImportPaused:
+                pass
+            except Exception as failure:
+                error = str(failure)
+            finally:
+                self._update(identifier, status="archived", error=error, current_path="")
+                self.active_id = None
+            return
         try:
             if phase == "preview":
                 self._previews(identifier)
@@ -755,54 +812,94 @@ class ImportManager:
 
     def _previews(self, identifier: str) -> None:
         batch = self._batch(identifier)
-        with StateStore(self.locations.state_dir) as store:
-            pipeline = PreviewPipeline(store, CacheManager(store))
-            for item in self.files(identifier):
-                self._checkpoint()
-                if item["role"] != "photo" or item["preview_state"] == "ready":
-                    continue
-                source = self._source(batch, item)
-                if self._hidden(store, source, item):
-                    self._file_update(item["id"], preview_state="skipped", archive_state="skipped")
-                    continue
-                self._update(identifier, current_path=item["name"])
-                try:
-                    self._local(source, item)
-                    asset = filesystem_asset(source, item["relative"])
-                    if source["legacy"]:
-                        existing = store.connection.execute(
-                            "SELECT * FROM assets WHERE provider=? AND remote_path=?",
-                            (source["provider"], asset.remote_path),
-                        ).fetchone()
-                        if existing and existing["size_bytes"] == asset.size_bytes:
-                            asset = row_asset(existing)
-                    result = pipeline.run(range_source(source, asset), reuse_contact=True)
-                    row = store.connection.execute(
-                        "SELECT capture_at FROM assets WHERE id=?", (result.asset_id,)
-                    ).fetchone()
-                    day = self._capture_day(row[0])
-                    self._file_update(
-                        item["id"],
-                        preview_state="ready",
-                        preview_error=None,
-                        asset_id=result.asset_id,
-                        capture_day=day,
-                    )
-                except Exception as error:
-                    self._file_update(item["id"], preview_state="failed", preview_error=str(error))
-            failed = self.get(identifier)["preview_failed"]
-            self._update(
-                identifier,
-                status="needs_attention" if failed else "ready",
-                current_path="",
-                error=f"{failed} photos need preview attention. Other photos are available."
-                if failed
-                else None,
+        waiting = deque(
+            item for item in self.files(identifier)
+            if item["role"] == "photo" and item["preview_state"] != "ready"
+        )
+        in_cloud = any((source.get("folder") or {}).get("cloud") for source in batch["sources"])
+        retry: list[dict] = []
+        stopped: list[Exception] = []
+
+        def work(again: list[dict] | None) -> None:
+            try:
+                with StateStore(self.locations.state_dir) as store:
+                    pipeline = PreviewPipeline(store, CacheManager(store))
+                    while not stopped:
+                        self._checkpoint()
+                        try:
+                            item = waiting.popleft()
+                        except IndexError:
+                            return
+                        self._preview(identifier, batch, item, store, pipeline, again)
+            except Exception as error:  # Raised again below, for the whole import.
+                stopped.append(error)
+
+        helpers = [
+            threading.Thread(target=work, args=(retry,), name="latent-import-preview", daemon=True)
+            for _ in range(min(CLOUD_PREVIEW_WORKERS if in_cloud else 1, len(waiting)) - 1)
+        ]
+        for helper in helpers:
+            helper.start()
+        work(retry)
+        for helper in helpers:
+            helper.join()
+        # A busy drive can refuse a photo. By now it has had a pause, so ask once more.
+        if retry and not stopped:
+            waiting.extend(retry)
+            work(None)
+        if stopped:
+            raise stopped[0]
+        failed = self.get(identifier)["preview_failed"]
+        self._update(
+            identifier,
+            status="needs_attention" if failed else "ready",
+            current_path="",
+            error=f"{failed} photos need preview attention. Other photos are available."
+            if failed
+            else None,
+        )
+
+    def _preview(
+        self, identifier: str, batch: dict, item: dict, store: StateStore,
+        pipeline: PreviewPipeline, again: list[dict] | None,
+    ) -> None:
+        """Index one photo. A temporary failure goes on the `again` list, if there is one."""
+        source = self._source(batch, item)
+        if self._hidden(store, source, item):
+            self._file_update(item["id"], preview_state="skipped", archive_state="skipped")
+            return
+        self._update(identifier, current_path=item["name"])
+        try:
+            self._local(source, item)
+            asset = filesystem_asset(source, item["relative"])
+            if source["legacy"]:
+                existing = store.connection.execute(
+                    "SELECT * FROM assets WHERE provider=? AND remote_path=?",
+                    (source["provider"], asset.remote_path),
+                ).fetchone()
+                if existing and existing["size_bytes"] == asset.size_bytes:
+                    asset = row_asset(existing)
+            result = pipeline.run(range_source(source, asset), reuse_contact=True)
+            row = store.connection.execute(
+                "SELECT capture_at FROM assets WHERE id=?", (result.asset_id,)
+            ).fetchone()
+            self._file_update(
+                item["id"],
+                preview_state="ready",
+                preview_error=None,
+                asset_id=result.asset_id,
+                capture_day=self._capture_day(row[0]),
             )
+        except Exception as error:
+            in_cloud = bool((source.get("folder") or {}).get("cloud"))
+            if again is not None and in_cloud and is_temporary(error):
+                again.append(item)
+                return
+            self._file_update(item["id"], preview_state="failed", preview_error=str(error))
 
     @staticmethod
     def _companion(item: dict, items: list[dict]) -> dict | None:
-        """The file a sidecar, paired camera JPEG or DxO export is archived beside."""
+        """The file a sidecar, paired camera picture or DxO export is archived beside."""
         if item["role"] not in {"sidecar", "pair", "derivative"}:
             return None
         relative = PurePosixPath(item["relative"])
@@ -817,14 +914,17 @@ class ImportManager:
             return next(
                 (i for i in candidates if i["name"].casefold() == relative.stem.casefold()), None
             )
-        # A DxO export belongs to the original it was exported from; a video thumbnail has none.
+        # An export belongs to the original it was made from; a video thumbnail has none.
         stem = relative.stem
         if item["role"] == "derivative":
-            stem = DXO_EXPORT_SUFFIX.sub("", stem)
+            stem = EXPORT_SUFFIX.sub("", stem)
         return next(
             (
                 i
-                for i in sorted(candidates, key=lambda i: i["extension"] != "arw")
+                for i in sorted(
+                    candidates,
+                    key=lambda i: i["extension"] not in RAW_PHOTO_EXTENSIONS,
+                )
                 if PurePosixPath(i["relative"]).stem.casefold() == stem.casefold()
             ),
             None,
@@ -913,7 +1013,9 @@ class ImportManager:
                     if cloud:
                         remote = str(PurePosixPath(cloud["remote_path"]) / item["archive_relative"])
                         self._update(identifier, status="verifying")
-                        deadline = time.monotonic() + self.verification_timeout
+                        deadline = time.monotonic() + self.verification_timeout * (
+                            1 + item["size_bytes"] / _CONFIRMATION_BYTES
+                        )
                         while not self.cloud.verified(remote, item["size_bytes"], hashes):
                             self._checkpoint()
                             if time.monotonic() >= deadline:
@@ -955,3 +1057,79 @@ class ImportManager:
                     self._file_update(item["id"], archive_error=str(error))
                     raise
             self._update(identifier, status="archived", current_path="", error=None)
+
+    def _release(self, identifier: str) -> str | None:
+        """Move local originals to the Trash, each one only after its cloud copy is checked again.
+
+        A photo and its companions leave together, or all of them stay.
+        """
+        batch = self._batch(identifier)
+        items = self.files(identifier)
+        groups: dict[int, list[dict]] = {}
+        for item in items:
+            companion = self._companion(item, items)
+            # An edit of a paired JPEG follows the JPEG, which follows its RAW.
+            if companion is not None:
+                companion = self._companion(companion, items) or companion
+            groups.setdefault((companion or item)["id"], []).append(item)
+        listed = {(i["source_id"], i["relative"].casefold()) for i in items}
+        kept = 0
+        for group in groups.values():
+            self._checkpoint()
+            waiting = [i for i in group if i["local_state"] != "released"]
+            if not waiting or any(i["archive_state"] == "skipped" for i in group):
+                continue
+            self._update(identifier, current_path=waiting[0]["name"])
+            try:
+                paths = [self._releasable(batch, item, listed) for item in waiting]
+            except CloudUnavailableError:
+                raise
+            except ConfigurationError as error:
+                kept += len(waiting)
+                self._file_update(waiting[0]["id"], local_error=str(error))
+                continue
+            self._checkpoint()
+            for item, path in zip(waiting, paths, strict=True):
+                if path is not None:
+                    self._local(self._source(batch, item), item)
+                    self.trash(path)
+                self._file_update(item["id"], local_state="released", local_error=None)
+        if kept:
+            return (
+                f"{kept} {'file stays' if kept == 1 else 'files stay'} on this Mac, because the "
+                "cloud copy does not hold exactly what is here"
+            )
+        return None
+
+    def _releasable(self, batch: dict, item: dict, listed: set[tuple[str, str]]) -> Path | None:
+        """The local file whose bytes the cloud holds, or nothing when the user removed it."""
+        source = self._source(batch, item)
+        root = check_folder(source["folder"])
+        path = contained_path(root, item["relative"])
+        relative = PurePosixPath(item["relative"])
+        logical = str(PurePosixPath(source["logical_root"]) / relative)
+        remote = str(
+            PurePosixPath(batch["destination"]["cloud"]["remote_path"]) / item["archive_relative"]
+        )
+        receipt = self.copies.get(source["provider"], logical)
+        if receipt is None or receipt["cloud_path"] != remote:
+            raise ConfigurationError("The record of the cloud copy is missing")
+        hashes = json.loads(item["hashes_json"])
+        if path.exists():
+            self._local(source, item)
+            for name in (f"{relative.name}.dop", f"{relative.stem}.xmp"):
+                sidecar = relative.with_name(name)
+                key = (item["source_id"], str(sidecar).casefold())
+                if key not in listed and contained_path(root, str(sidecar)).exists():
+                    raise ConfigurationError(f"{name} is newer than the archive")
+            if file_hashes(path) != hashes:
+                raise ConfigurationError("The file changed after it was archived")
+        try:
+            confirmed = self.cloud.verified(remote, item["size_bytes"], hashes)
+        except Exception as error:  # One answer covers every file: nothing can be checked now.
+            raise CloudUnavailableError(
+                f"The other originals stay on this Mac. {error}"
+            ) from error
+        if not confirmed:
+            raise ConfigurationError("The cloud copy could not be confirmed")
+        return path if path.exists() else None

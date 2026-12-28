@@ -31,6 +31,12 @@ public struct Photo: Codable, Identifiable, Hashable, Sendable {
         return Double(width) / Double(height)
     }
 
+    /// The RAW formats that `latent/formats.py` imports.
+    public var isRAW: Bool {
+        ["arw", "cr2", "cr3", "nef", "nrw", "raf", "dng", "orf", "rw2", "pef", "srw"]
+            .contains((name as NSString).pathExtension.lowercased())
+    }
+
     public var captureDay: String? {
         guard let captureAt, captureAt.count >= 10 else { return nil }
         return String(captureAt.prefix(10)).replacingOccurrences(of: ":", with: "-")

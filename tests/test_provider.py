@@ -6,7 +6,7 @@ import pytest
 
 from latent.errors import ArchiveSafetyError
 from latent.models import RemoteAsset
-from latent.provider import CloudDriveRangeSource
+from latent.provider import CloudDriveRangeSource, _large_preview_url
 
 
 class FakeDownloadInfo:
@@ -39,21 +39,16 @@ class FullBodyResponse:
 
 
 def test_range_source_refuses_full_body_before_reading(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = object.__new__(CloudDriveRangeSource)
-    source.remote_path = "/cloud/sample.ARW"
-    source.endpoint = "127.0.0.1:29798"
-    source.http_scheme = "http"
-    source.timeout_seconds = 30.0
-    source.range_requests = 0
-    source.bytes_transferred = 0
-    source.metadata_elapsed_ms = 0
-    source.asset = RemoteAsset(
+    asset = RemoteAsset(
         provider="test",
         remote_id="sample",
-        remote_path=source.remote_path,
+        remote_path="/cloud/sample.ARW",
         name="sample.ARW",
         size_bytes=10_000,
     )
+    monkeypatch.setattr("latent.provider._load_device_token", lambda _: "token")
+    monkeypatch.setattr(CloudDriveRangeSource, "_load_asset", lambda _: asset)
+    source = CloudDriveRangeSource(asset.remote_path)
     source._download_info = lambda: FakeDownloadInfo()
     response = FullBodyResponse()
     monkeypatch.setattr("latent.provider.urlopen", lambda *args, **kwargs: response)
@@ -91,3 +86,10 @@ def test_preview_source_bounds_responses_without_content_length(monkeypatch):
         source.read_preview(100)
     assert response.read_called
     assert source.bytes_transferred == 101
+
+
+def test_google_drive_is_asked_for_a_large_preview():
+    small = "https://lh3.googleusercontent.com/drive-storage/abc=s220"
+    assert _large_preview_url(small) == "https://lh3.googleusercontent.com/drive-storage/abc=s2048"
+    for other in ("https://example.test/a=s220", "https://notgoogleusercontent.com/a=s220", ""):
+        assert _large_preview_url(other) == other

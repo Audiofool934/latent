@@ -32,8 +32,7 @@ private struct SequenceSidebarRow: View {
             }
         }
         // The manager's breadcrumb navigation remains usable beyond the sidebar's available width.
-        .padding(.leading, CGFloat(min(row.depth, 8)) * 12 + 3).padding(.trailing, 7)
-        .background(selected ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.leading, CGFloat(min(row.depth, 8)) * 12)
         .help(model.folderPath(row.item.parentID) + " / " + row.item.name)
         .accessibilityIdentifier("sidebar-\(row.item.id)")
         .disabled(!model.service.isConnected)
@@ -51,8 +50,7 @@ private struct SequenceSidebarRow: View {
                 Label(row.item.name, systemImage: symbol).lineLimit(1).truncationMode(.middle)
                 if row.depth > 8 { Text("L\(row.depth + 1)").font(.caption2).foregroundStyle(.secondary) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
-            .contentShape(Rectangle())
+            .sidebarRow(selected: selected)
         }.buttonStyle(.plain)
             .modifier(SequenceDragSource(model: model, item: row.item))
             .modifier(SequenceFolderDropDestination(model: model, item: row.item))
@@ -74,11 +72,11 @@ struct SequenceOverview: View {
                 SequenceBreadcrumbs(model: model, folderID: model.selectedSequenceFolderID) { model.showSequences(folderID: $0) }
                 Spacer(minLength: 16)
                 Button("New folder", systemImage: "folder.badge.plus") { model.openFolderEditor(parentID: model.selectedSequenceFolderID) }
-                    .buttonStyle(.glass).disabled(!model.workspaceWritable || model.isSaving)
+                    .buttonStyle(.bordered).disabled(!model.workspaceWritable || model.isSaving)
                 Button("New sequence", systemImage: "plus") { model.newSequence(in: model.selectedSequenceFolderID) }
-                    .buttonStyle(.glass).disabled(!model.workspaceWritable || model.isSaving)
+                    .buttonStyle(.bordered).disabled(!model.workspaceWritable || model.isSaving)
                 Button("Smart sequence", systemImage: "sparkles") { model.newSmartSequence(folderID: model.selectedSequenceFolderID) }
-                    .buttonStyle(.glass).disabled(!model.workspaceWritable || model.isSaving)
+                    .buttonStyle(.bordered).disabled(!model.workspaceWritable || model.isSaving)
             }
             Text("Expand folders to see their sequences. Drag a sequence or folder into another folder to move it.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -91,7 +89,7 @@ struct SequenceOverview: View {
                     .modifier(SequenceDropDestination(model: model, folderID: model.selectedSequenceFolderID))
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 2) {
                         ForEach(rows) { row in
                             SequenceOverviewRow(model: model, row: row)
                             if case .folder(let folder) = row.item,
@@ -112,7 +110,7 @@ struct SequenceOverview: View {
                 }
             }
         }
-        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, LatentStyle.margin).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
@@ -140,16 +138,18 @@ private struct SequenceOverviewRow: View {
                     case .sequence(let sequence): model.navigate(to: .sequence(id: sequence.id))
                     }
                 } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: symbol).font(.title2).foregroundStyle(Color.accentColor).frame(width: 30)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(item.name).font(.headline).lineLimit(1)
-                            Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    HStack(spacing: 12) {
+                        Image(systemName: symbol).font(.title3).foregroundStyle(.secondary).frame(width: 26)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                            Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        Spacer(minLength: 16)
+                        if case .sequence(let sequence) = item, sequence.itemCount > 0 {
+                            SequenceStrip(model: model, sequence: sequence)
+                        }
                     }
-                    .padding(.vertical, 16).padding(.trailing, 12)
+                    .padding(.trailing, 12).frame(height: 64)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("overview-\(item.id)")
@@ -157,7 +157,7 @@ private struct SequenceOverviewRow: View {
                 .modifier(SequenceFolderDropDestination(model: model, item: item))
             }
             .padding(.leading, 4)
-            .background(isFolder ? Color.secondary.opacity(0.045) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(isFolder ? LatentStyle.fill : .clear, in: RoundedRectangle(cornerRadius: LatentStyle.cardRadius))
             .modifier(SequenceContextActions(model: model, item: item))
         }
         .disabled(!model.service.isConnected)
@@ -174,7 +174,36 @@ private struct SequenceOverviewRow: View {
         case .folder(let folder):
             return model.sequenceFolderSummary(folder.id)
         case .sequence(let sequence):
-            return sequence.note.isEmpty ? "\(sequence.itemCount) \(sequence.itemCount == 1 ? "photo" : "photos")" : sequence.note
+            return "\(sequence.itemCount) \(sequence.itemCount == 1 ? "photo" : "photos")" + (sequence.note.isEmpty ? "" : " · \(sequence.note)")
+        }
+    }
+}
+
+/// The opening photos of a sequence, so a row is recognized by its pictures.
+private struct SequenceStrip: View {
+    @Bindable var model: LibraryModel
+    let sequence: PhotoSequence
+    @State private var photos: [Photo] = []
+    private static let limit = 5
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(photos) { photo in
+                if let url = try? model.client.mediaURL(photo.contactUrl) {
+                    PipelineImageView(url: url, maximumPixelSize: 256, contentMode: .fill) { LatentStyle.fill }
+                        .frame(width: 62, height: 44).clipped()
+                }
+            }
+        }
+        .frame(width: CGFloat(Self.limit) * 65 - 3, height: 44, alignment: .trailing)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .accessibilityHidden(true)
+        // A new time stamp or count means the opening photos may have changed.
+        .task(id: "\(sequence.id)-\(sequence.itemCount)-\(model.service.isConnected)") {
+            guard model.service.isConnected else { return }
+            if let loaded = try? await model.client.sequence(id: sequence.id), !Task.isCancelled {
+                photos = Array((loaded.items ?? []).compactMap(\.asset).prefix(Self.limit))
+            }
         }
     }
 }
@@ -278,7 +307,7 @@ struct SequenceFolderEditor: View {
             Text(model.folderPath(draft.parentID)).font(.callout).foregroundStyle(.secondary).lineLimit(3)
             TextField("Folder name", text: $draft.name).textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("folder-name").disabled(model.organizationBusy)
-            if let error = draft.error { Text(error).font(.callout).foregroundStyle(.orange) }
+            if let error = draft.error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.organizationBusy)
@@ -315,7 +344,7 @@ struct SequenceMoveSheet: View {
                     }
                 }
             }.frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 8))
-            if let error { Text(error).font(.callout).foregroundStyle(.orange) }
+            if let error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning) }
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()

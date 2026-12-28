@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .errors import ConfigurationError
 
-WORKSPACE_SCHEMA_VERSION = 5
+WORKSPACE_SCHEMA_VERSION = 6
 _UNCHANGED = object()
 WORKSPACE_EXPORT_FORMAT = "latent-workspace"
 DEFAULT_WORKSPACE_DIR = Path.home() / "Library/Application Support/Latent/workspace"
@@ -103,7 +103,7 @@ class WorkspaceStore:
             version = self.connection.execute(
                 "SELECT value FROM workspace_meta WHERE key='schema_version'"
             ).fetchone()
-            if version is None or str(version[0]) not in {"1", "2", "3", "4", "5"}:
+            if version is None or str(version[0]) not in {"1", "2", "3", "4", "5", "6"}:
                 raise ConfigurationError("workspace schema version is not supported")
         self.connection.executescript(
             """
@@ -157,6 +157,16 @@ class WorkspaceStore:
                 name TEXT NOT NULL,
                 rating INTEGER NOT NULL DEFAULT 0 CHECK(rating BETWEEN 0 AND 5),
                 caption TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(provider, remote_path)
+            );
+
+            CREATE TABLE IF NOT EXISTS photo_develops (
+                provider TEXT NOT NULL,
+                remote_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                name TEXT NOT NULL,
+                recipe_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY(provider, remote_path)
             );
@@ -432,11 +442,26 @@ class WorkspaceStore:
     def annotations(
         self, identities: Sequence[tuple[str, str]] | None = None
     ) -> list[dict[str, Any]]:
+        return self._photo_rows("photo_annotations", identities)
+
+    # Latent 0.x could save edit settings for a RAW photo. Editing moved to other apps, and the
+    # settings that exist stay readable: they are kept, exported and imported unchanged.
+    def develops(
+        self, identities: Sequence[tuple[str, str]] | None = None
+    ) -> list[dict[str, Any]]:
+        records = self._photo_rows("photo_develops", identities)
+        for record in records:
+            record["recipe"] = json.loads(record.pop("recipe_json"))
+        return records
+
+    def _photo_rows(
+        self, table: str, identities: Sequence[tuple[str, str]] | None
+    ) -> list[dict[str, Any]]:
         if identities is None:
             return [
                 dict(row)
                 for row in self.connection.execute(
-                    "SELECT * FROM photo_annotations ORDER BY provider, remote_path"
+                    f"SELECT * FROM {table} ORDER BY provider, remote_path"
                 )
             ]
         results = []
@@ -447,7 +472,7 @@ class WorkspaceStore:
             results.extend(
                 dict(row)
                 for row in self.connection.execute(
-                    "SELECT * FROM photo_annotations WHERE "
+                    f"SELECT * FROM {table} WHERE "
                     f"(provider, remote_path) IN ({placeholders})",
                     [part for identity in chunk for part in identity],
                 )
@@ -651,11 +676,13 @@ class WorkspaceStore:
                 self.get_sequence(str(sequence["id"])) for sequence in self.list_sequences()
             ],
             "annotations": self.annotations(),
+            "develops": self.develops(),
         }
 
     def merge_import(self, payload: Mapping[str, Any]) -> ImportResult:
         sequences = _validated_import_sequences(payload)
         annotations = _validated_import_annotations(payload)
+        develops = _validated_import_develops(payload)
         folders = _validated_import_folders(payload)
         folder_ids = {folder["id"] for folder in folders}
         if any(s["folder_id"] is not None and s["folder_id"] not in folder_ids for s in sequences):
@@ -709,6 +736,22 @@ class WorkspaceStore:
                        VALUES (:provider, :remote_path, :fingerprint, :name,
                                :rating, :caption, :flag, :updated_at)""",
                     annotation,
+                )
+                imported += 1
+            for develop in develops:
+                current = self.develops([(develop["provider"], develop["remote_path"])])
+                if current:
+                    if current[0] == develop:
+                        unchanged += 1
+                    else:
+                        conflicts += 1
+                    continue
+                self.connection.execute(
+                    """INSERT INTO photo_develops(provider, remote_path, fingerprint, name,
+                                                  recipe_json, updated_at)
+                       VALUES (:provider, :remote_path, :fingerprint, :name,
+                               :recipe_json, :updated_at)""",
+                    {**develop, "recipe_json": json.dumps(develop["recipe"], sort_keys=True)},
                 )
                 imported += 1
             self.connection.commit()
@@ -781,6 +824,9 @@ class WorkspaceStore:
             "items": item_count,
             "annotations": int(
                 self.connection.execute("SELECT COUNT(*) FROM photo_annotations").fetchone()[0]
+            ),
+            "develops": int(
+                self.connection.execute("SELECT COUNT(*) FROM photo_develops").fetchone()[0]
             ),
             "archive_modified": False,
         }
@@ -886,6 +932,35 @@ def _validated_import_annotations(payload: Mapping[str, Any]) -> list[dict[str, 
     return result
 
 
+def _validated_import_develops(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    source = payload.get("develops", [] if payload["schema_version"] < 6 else None)
+    if not isinstance(source, list):
+        raise ValueError("workspace export develop settings must be a list")
+    result: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in source:
+        if not isinstance(row, Mapping):
+            raise ValueError("workspace export develop settings must be objects")
+        if not isinstance(row.get("recipe"), Mapping):
+            raise ValueError("a develop recipe must be an object")
+        develop = {
+            "provider": _required_text(row.get("provider"), "asset provider", maximum=120),
+            "remote_path": _required_text(
+                row.get("remote_path"), "asset remote path", maximum=4096
+            ),
+            "fingerprint": _required_text(
+                row.get("fingerprint"), "asset fingerprint", maximum=2048
+            ),
+            "name": _required_text(row.get("name"), "asset name", maximum=1024),
+            "updated_at": _required_text(row.get("updated_at"), "develop time", maximum=120),
+            "recipe": dict(row["recipe"]),
+        }
+        identity = develop["provider"], develop["remote_path"]
+        if identity in result:
+            raise ValueError("workspace export develop identities must be unique")
+        result[identity] = develop
+    return list(result.values())
+
+
 def _validated_import_folders(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     source = payload.get("folders", [] if payload["schema_version"] < 4 else None)
     if not isinstance(source, list):
@@ -939,6 +1014,7 @@ def _validated_import_sequences(payload: Mapping[str, Any]) -> list[dict[str, An
         3,
         4,
         5,
+        6,
     }:
         raise ValueError("workspace export schema version is not supported")
     source = payload.get("sequences")

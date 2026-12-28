@@ -12,7 +12,8 @@ let package = Package(
         .target(name: "LatentCore"),
         .executableTarget(name: "LatentApp", dependencies: ["LatentCore"]),
         .executableTarget(name: "LatentBenchmark", dependencies: ["LatentCore"], path: "Tools/LatentBenchmark"),
-        .testTarget(name: "LatentCoreTests", dependencies: ["LatentCore"]),
+        .testTarget(name: "LatentCoreTests", dependencies: ["LatentCore", "SampleRAW"]),
+        .target(name: "SampleRAW", path: "Tests/SampleRAW"),
         .testTarget(name: "LatentAppTests", dependencies: ["LatentApp", "LatentCore"]),
     ]
 )

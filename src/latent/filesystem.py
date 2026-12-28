@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -89,6 +90,8 @@ class CloudFolderRangeSource:
     CloudDrive's display-ready preview, so a preview never needs the whole original.
     """
 
+    remote = True  # Every byte is a download.
+
     def __init__(self, source: dict, asset: RemoteAsset) -> None:
         relative = PurePosixPath(asset.remote_path).relative_to(source["logical_root"])
         self.cloud = CloudDriveRangeSource(
@@ -112,11 +115,38 @@ class CloudFolderRangeSource:
     def metadata_elapsed_ms(self) -> int:
         return self.cloud.metadata_elapsed_ms
 
+    @property
+    def expected_hashes(self) -> Mapping[str, str]:
+        """The cloud's own hashes. The catalog has none for a photo in a connected folder."""
+        return self.cloud.asset.file_hashes
+
     def read_range(self, start: int, length: int) -> bytes:
         return self.cloud.read_range(start, length)
 
+    def stream_range(self, start: int, length: int) -> Iterator[bytes]:
+        return self.cloud.stream_range(start, length)
+
     def read_preview(self, maximum_bytes: int) -> bytes:
         return self.cloud.read_preview(maximum_bytes)
+
+
+class LocalCopySource:
+    """Reads the finished copy of an original that is already on this Mac."""
+
+    def __init__(
+        self, path: Path, asset: RemoteAsset, expected_hashes: Mapping[str, str] | None = None
+    ) -> None:
+        self.path = path
+        self.asset = asset
+        self.expected_hashes = asset.file_hashes if expected_hashes is None else expected_hashes
+        self.range_requests = self.bytes_transferred = self.metadata_elapsed_ms = 0
+
+    def read_range(self, start: int, length: int) -> bytes:
+        with self.path.open("rb") as handle:
+            handle.seek(start)
+            data = handle.read(length)
+        self.range_requests += 1
+        return data
 
 
 class FilesystemEditingSource:

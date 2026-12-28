@@ -21,9 +21,9 @@ open var/native/Latent.app
 ```
 
 The build script creates a local application at `var/native/Latent.app`.
-It signs with the first valid Apple Development identity in the keychain, so macOS privacy permissions, such as access to CloudDrive's data, survive rebuilds.
-Without one, or if that signing fails, it falls back to an ad hoc signature, which changes on every build; macOS then denies those permissions until they are reset and granted again.
-This is a development build, not a notarized distribution release.
+It signs with the first valid Developer ID Application identity in the keychain matching `LATENT_SIGNING_TEAM` (defaulting to the owner's team, or falling back to the first valid Developer ID Application identity), so macOS privacy permissions, such as access to CloudDrive's data, survive rebuilds.
+Without one, or if that signing fails, it warns and falls back to an ad hoc signature, which changes on every build; macOS then denies those permissions until they are reset and granted again.
+This is a local build, not a notarized distribution release.
 The app icon uses `assets/brand/Latent-Mark-v1.svg`, packaged at standard and Retina sizes in `macos/Resources/Latent.icns`.
 The export places the original artwork on an inset white tile with continuous rounded corners, transparent margins, and a subtle shadow so its Dock footprint matches other macOS apps.
 The app refreshes its Dock image from the bundled icon at launch to avoid stale artwork after local rebuilds.
@@ -121,24 +121,49 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 
 ## Current interaction
 
-- The sidebar provides a collapsible Timeline with Year / Month / Day navigation, Starred, Editing, Locations, and Sequences containing both folders and saved sequences.
+- The sidebar has two sections.
+  Library holds Imports, Starred, Editing, a collapsible Timeline with Year / Month / Day navigation, and Sequences with both folders and saved sequences.
+  Tools holds Visual motifs, Time-lapses, and Locations.
 - Clicking Timeline opens the whole library; the footer provides Trash and sequence or folder creation.
 - Months and dates are newest first, month rows show their total photo count, and the current date's year and month expand automatically.
 - Cmd-click toggles individual photos; Shift-click selects the contiguous range from the selection anchor in displayed order, and Cmd-Shift-click adds that range to the current selection.
+- Clicking one of several selected photos keeps the others until the mouse button is released, so the selection can be dragged.
 - Number keys 1 through 5 rate the selected gallery photos or the current inline preview; 0 clears the rating.
 - Q toggles the green Pick flag; R clears an existing Pick on the first press and marks Reject on the next press, or marks Reject immediately when the photo is not picked.
+  U clears the flag.
 - Pick and Reject are independent of ratings and never delete archive files.
-- W and E move to the previous or next photo in either the gallery or preview; Shift-W and Shift-E extend gallery selection.
-- Captions save explicitly with Save or Return; a successful save returns keyboard focus to photo review.
+- Shift with a rating or flag key also opens the next photo.
+  A turns auto-advance on, which does the same without Shift.
+  Only a new mark on a single photo moves on, and a held key grades one photo.
+- Cmd-Z and Shift-Cmd-Z undo and redo ratings, flags, and captions, also after the gallery changed.
+  One key press on several photos is one step, and each photo gets its own earlier value back.
+  Text fields keep their own undo, and closing Latent clears the history.
+- W and E or the left and right arrow keys move to the previous or next photo in either the gallery or preview.
+  The up and down arrow keys move within a gallery column; Page Up, Page Down, Home, and End also work.
+  Shift with any of them extends the gallery selection.
+  Option with the left or right arrow opens the previous or next date.
+- Cmd-A selects the loaded photos and says when more are not loaded yet; Escape returns to one selected photo.
+- Back and Forward (Cmd-[ and Cmd-]) return to an earlier gallery with its selected photo, preview, and filters.
+- Refreshing, moving photos to Trash, and saving in a filtered gallery keep the loaded photos and the position.
+- Right-click a photo in the gallery or preview for its actions.
+  The menu acts on the whole selection only when it opens on a selected photo.
+- Drag selected photos onto a sequence in the sidebar to add them; Escape cancels the drag.
+- View > Show Only narrows the current photos to unmarked, picked, rejected, or starred ones (Option-Cmd-1 to 5).
+- Help > Keyboard Shortcuts, or the question mark key, lists every shortcut.
+- Captions save with Save or Return; a successful save returns keyboard focus to photo review.
+  Choosing another photo also saves the typed text, and Escape brings the saved caption back.
   Wide windows keep the caption field in the bottom bar, while compact windows open a small editor above it.
   The Edit in PhotoLab action downloads the selection into a persistent editing batch.
 - The [archived-photo editing workflow](archived-photo-editing.md) covers PhotoLab handoff, completion review, uploads, and local retention.
 - Masonry columns adapt to available width with a default minimum column width of 224 points.
 - Photo height follows its oriented preview dimensions; there is no square crop, fixed image height, or aspect-fill rendering.
-- Every photo displays its filename and capture date.
+- Every photo displays its filename and capture date, with its rating at the right edge.
+  A selected photo has a ring outside its edge, so the ring never covers the picture; a rejected photo is dimmed.
   The bottom review bar keeps the selected filename, shooting summary, ratings, flags, caption, and photo actions in stable positions.
   Copy source path, sequence ordering, sequence removal, and Trash are available in Photo actions.
-- The transparent title area contains the global search field without a Latent heading or an opaque toolbar background.
+- The transparent title area contains the name and count of the current view, the global search field, and the previous, next, and preview buttons.
+  A row below it appears only for active filters, a smart Sequence, a search order, or an open import.
+  Short confirmations appear just above the review bar.
 - Search submits on Return and offers Most similar, Least similar, or More variety ordering for text queries, reference images, and stored-photo similarity.
 - The filter button beside search combines inclusive capture-date bounds, a minimum rating, Starred or not starred, and Pick / Reject / Unmarked flags.
 - Structured filters work without a query and restrict eligible photos before semantic ranking when combined with text, an image, or Find similar.
@@ -148,11 +173,17 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Find similar uses local image vectors, and large date galleries append 250 photos at a time.
 - Clicking a Timeline year, month or day displays all photos in that period, with pagination and restart restoration preserving the selected scope.
 - Timeline disclosure arrows expand and collapse the sidebar independently of the selected gallery.
-- Space, Return, or a double-click opens a proportional cached preview in the main image area above the review bar, keeping the sidebar, search, and context header visible.
-- Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 8 times the fitted size.
-- Double-click the preview to switch between 2 times the fitted size and Fit; the footer also provides zoom and Fit buttons.
+- Space, Return, or a double-click opens a proportional preview in the main image area above the review bar, keeping the sidebar, title, and search visible.
+- Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 400%, or 8 times the fitted size when that is more.
+- Double-click the preview to switch between Fit and 100%; the footer also provides zoom buttons, and the value between them returns to Fit.
 - Drag or scroll a zoomed preview to pan within the image bounds; smaller image axes stay centered.
-- Ratings and flags preserve the preview's zoom and position, while changing photos starts at Fit; preview scrolling does not move the retained gallery.
+- Z also switches between Fit and 100%, and Cmd-plus, Cmd-minus, and Cmd-0 zoom the open photo.
+  A zoom step never jumps over 100%.
+- Zoom and position stay the same on the next photo, so a series can be compared at one spot; closing the preview returns to Fit.
+- At Fit, a two-finger sideways swipe opens the next or previous photo, and pinching in closes the preview.
+- Previewing several selected photos pages only through those, and they stay selected afterwards.
+  Ratings, flags, and other actions in the preview apply to the photo on screen.
+- Preview scrolling does not move the retained gallery.
 - Space toggles back to the gallery, Escape closes the preview, and W/E or left/right arrow keys move through it.
 - Next in a Library or Starred preview loads the next page at the 250-photo boundary, keeping the current photo visible until it succeeds.
 - A failed preview page offers explicit retry, and closing the preview or changing results cancels its pending navigation.
@@ -162,6 +193,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Deleting the currently displayed sequence returns to its containing folder; a newer navigation choice is preserved if the deletion is still pending.
 - Sequence folders support arbitrary nesting, with native disclosure controls and expansion state saved separately for each library.
 - All Sequences and folder views display an expandable tree with indentation, branch guides, and empty-folder drop targets.
+  Each sequence row shows its first five photos.
 - Main-view and sidebar disclosure controls share the same saved expansion state; breadcrumbs can focus any subtree.
 - Drag a sequence or folder onto a folder in either view to move it; drop on Sequences or All sequences to move it to the root.
 - Drag payloads retain their library identity, and moves reject missing items, invalid destinations, and folder cycles.
@@ -169,21 +201,130 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - **Move to** browses destinations one level at a time and excludes a folder's own descendants.
 - **Remove folder** promotes its subfolders and sequences to the parent after confirmation, preserving all sequence items.
 - The **Add to sequence** menu follows the same folder hierarchy, and new-sequence drafts retain their chosen destination.
-- Movement in this release uses **Move to**; drag and drop is not enabled.
 - New sequence captures every selected photo in displayed order when the sheet opens and retains that selection across dismissal, changes in gallery selection, and partial-save retries.
 - Smart Sequences save structured filters in any Sequence folder and update their matching photos when ratings or flags change.
 - Cmd-Backspace or Photo actions > Move selected photos to Trash opens a confirmation before moving originals to Latent Trash; the sidebar Trash button provides Restore.
 
-Cmd-F selects the search text, Cmd-R refreshes the library, and Cmd-plus / Cmd-minus adjust the minimum thumbnail width.
-The View menu exposes the same commands.
+Cmd-F selects the search text, Cmd-R refreshes the library, and Cmd-plus / Cmd-minus or a pinch adjust the minimum thumbnail width in the gallery.
+The selected photo, or the one in the middle, stays in place when the thumbnail size changes.
+The View, Photo, and Go menus expose the same commands.
 The search field uses AppKit first-responder handling because the initial SwiftUI toolbar implementation did not reliably transfer focus from the gallery.
 Gallery shortcuts leave search and caption text entry, sheets, and Editing controls to their normal keyboard handling.
+
+## Photos on a cloud drive
+
+An original on aDrive or Google Drive stays there until the user needs it.
+Latent reads it through CloudDrive2's API and gets a photo on screen in three steps.
+
+1. The preview shows the 512 px contact image, which is always on this Mac.
+   While paging, the photo before stays for at most 120 ms, so there is no spinner between two photos and an old photo never passes for a new one.
+2. After 140 ms on the same photo, the service fetches the large preview, then those of the next two photos and the previous one.
+   For a RAW file it reads only the camera's embedded preview, whose place in the file is in the catalog.
+   When a RAW file has a screen-sized picture (at least 1600 pixels) and a full-size one, the service reads the smaller one, about 0.5 MB.
+   For a JPEG it asks the drive for its own preview.
+   A busy drive can refuse a request, so the service asks up to two more times before the footer offers **Try again**.
+3. The full resolution follows when the user zooms in, or stays on the photo.
+   See [Full resolution](#full-resolution).
+
+A download uses two connections and 4 MiB parts.
+Each finished part is recorded, so a dropped connection, an expired link, or a restart continues instead of starting again.
+One file downloads at a time, in this order:
+
+1. The photo on screen when the user zoomed in, and downloads of at most 16 MB, such as a full-size JPEG inside a RAW file.
+2. The RAW files that the user chose to download.
+3. Larger originals that start by themselves at Fit.
+
+A download that waits says what it waits for, and a running one shows its size, speed, and time left.
+A new file shows the speed of the file before until its own first part arrives.
+The finished message stays until the user closes it or opens other photos.
+A finished copy is compared with the drive's hash before it opens.
+
+Measured through the mounts on 2026-12-27, aDrive needed about 5 seconds before the first byte of a cold file, and a 41 MiB ARW took 17 to 38 seconds.
+Google Drive needed 1.2 to 1.4 seconds before the first byte.
+
+A check with both real drives on 2026-12-28 used the same 10 RAW files on each, one round, before the changes above.
+All 11 downloaded files were the same on both drives.
+
+| Real drives, 2026-12-28 | aDrive | Google Drive |
+| --- | ---: | ---: |
+| First load of 10 previews | 90 s | 23 s |
+| Full-size JPEG of an A7R V or A7C II, 7 to 13 MB | 5-11 s | 1-4 s |
+| Whole A7R II RAW, 43 MB | 28 s | 7-8 s |
+| Preview of a JPEG photo | 1080 px, about 2 s | 2048 px, 3 s |
+
+Six of the 10 files made the first load slow: it read their full-size JPEG and kept only a small version.
+It now reads the screen-sized picture instead, for two photos at a time.
+A repeat check on the same day measured 19 s on aDrive and 7 s on Google Drive for the same 10 previews.
+
+After about 3 minutes of continuous downloading, aDrive refused requests often: 29 times during 570 MB, each costing about 10 s.
+Every retry recovered, and the 570 MB took nearly 10 minutes.
+
+## Full resolution
+
+Latent is for looking at photos and choosing them; PhotoLab does the editing.
+The preview therefore shows every photo at its full resolution, so that focus can be judged before a photo goes to PhotoLab.
+
+- At **100%**, one pixel of the photo covers one pixel of the screen.
+  Z or a double-click switches between Fit and 100%, and the spot in view stays the same on the next photo.
+  A photo with fewer pixels than the screen opens at 2 times the fitted size.
+- The footer shows the size of the picture on screen, and says whether it is the preview or the full resolution.
+- A photo on this Mac opens at full resolution at once.
+  Nothing is copied first.
+- For a photo on a cloud drive, zooming in starts the download at once, and the footer shows its progress.
+  At Fit it starts after half a second when the camera put a full-size JPEG in the RAW file or the original has at most 16 MB, as most JPEG photos do.
+  It starts after three seconds when a larger original is needed.
+  View > **Download Full Resolution of Viewed Cloud Photos** turns off the downloads at Fit; it is on by default.
+- Photo > **Download RAW to this Mac**, also under Photo actions, downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
+  It skips files that are already on this Mac, and says so when all of them are.
+
+### Where the picture comes from
+
+The service (`latent/pictures.py`) answers `/api/originals` with a local file, in this order:
+
+1. The original itself in a local folder, or its verified copy in `<state-dir>/originals`.
+2. The camera's full-size JPEG inside the RAW file, when the catalog knows its place.
+   Sony's A7R V and A7C II write one of 2 to 13 MB, so a photo of 60 to 80 MB needs only that part.
+3. The whole original.
+   Sony's A7R II puts only a 1616-pixel preview in its files, so 100% needs all 42 MB.
+
+The app (`FullPicture.swift`) decodes that JPEG with ImageIO, or the RAW data with Apple's default RAW engine.
+RAW 9 is not used here: it takes about six times as long, and it makes no difference for judging focus.
+The result is one picture at full size, one at half size, and one with exactly the pixels of the fitted photo.
+The canvas shows the smallest one that has a pixel for each pixel on the screen, because the graphics processor does not smooth a picture that it makes much smaller.
+
+`FullPictureStore` keeps the photo on screen, the next two, and the previous one ready, and decodes them ahead of time when their files are on this Mac.
+It uses at most 1.6 GB, or a twelfth of the Mac's memory when that is less, but never less than 500 MB.
+It is empty 20 seconds after the preview closes, and keeps only the photo on screen when macOS reports low memory.
+
+Two macOS 27.0 behaviors shape this code:
+
+- Core Image needs extended linear sRGB as its working space for RAW files.
+- While Core Image decodes a RAW file, every other drawing in the same context waits, so each photo has its own context.
+
+### Measured speed
+
+Measured on 2026-12-28 on the Mac mini (M6, macOS 27.0) with Sony files on its internal disk, in a window of 1440 by 1000 points:
+
+| Action | Time |
+| --- | ---: |
+| Open the first 61-megapixel photo at full resolution | 164 ms |
+| Next photo at 100%, after 1 s on each, median of 8 | 24 ms |
+| Decode the camera's JPEG of a 61-megapixel file | 46-61 ms |
+| Decode the RAW data of a 42-megapixel file | 209-267 ms |
+| Decode the RAW data of a 61-megapixel file | 472-501 ms |
+
+The two rows about the preview measure until the canvas has the full resolution, not frame pacing on screen.
+To repeat them with a test library whose photos are on this Mac:
+
+```sh
+LATENT_BENCHMARK_RAW_URL=http://127.0.0.1:8897 scripts/test-macos.sh -c release -Xswiftc -enable-testing --filter InteractionBenchmarks
+```
 
 ### Stable review controls and photo info
 
 The gallery stays mounted beneath the inline preview, preserving its scroll position when Space returns to the same photo.
 The review bar reserves a constant 80-point bottom region, with a 56-point glass control surface; selection, ratings, flags, and preview changes do not resize it.
-The context header and search stay in place in both gallery and preview, and the search field adapts to narrow windows without moving into the toolbar overflow.
+The title and search stay in place in both gallery and preview, and the search field adapts to narrow windows without moving into the toolbar overflow.
 Click Photo info or press Cmd-I to toggle a 312-point information card, initially above the bar.
 It stays open through mouse selection, W/E navigation, ratings, and Space preview changes; Escape retains its existing preview-dismissal behavior.
 Drag the card's header to place it anywhere on a connected display, including outside the library window.
@@ -246,7 +387,9 @@ The service's `--editing-dir` option changes where future batches are created, w
 The Editing view shows the path, Show folder opens it in Finder, and Open in PhotoLab opens the folder as a PhotoLab document so its browser can select the batch.
 All editing data remains independent of the application bundle location.
 
-The canvas remains quiet and opaque while standard sidebar, toolbar, sheet, and button treatments provide system materials and rounded controls.
+Shared colors, spacing, and components live in `LatentStyle.swift`.
+The larger sheets share one frame, `SheetFrame`, and every sheet follows the system appearance.
+The canvas is a neutral gray, so it does not shift how a photo's color reads, and it stays opaque while standard sidebar, toolbar, sheet, and button treatments provide system materials and rounded controls.
 No simulated glass shader, custom bounce animation, or webview is involved.
 System components are intended to follow macOS appearance changes, but runtime testing has only covered macOS 26.6.2.
 macOS 27 has not been tested locally.
@@ -315,6 +458,7 @@ Requests run asynchronously, navigation cancels obsolete work, and generation ch
 The image pipeline coalesces duplicate requests, limits local HTTP connections to six and ImageIO decode workers to four, and decodes off the main actor.
 Decoded images use an explicit 128 MiB LRU budget.
 Offscreen work is canceled, with a maximum 24-item prefetch lookahead.
+The large preview loads the photos beside it after its own, two in the direction of paging and one behind.
 The budget covers cached decoded images, not total process memory or images still retained by visible views.
 The app uses an existing larger cached preview when available and otherwise displays the contact JPEG without fetching a RAW file.
 The preview footer reports the pixels actually decoded and distinguishes contact previews from larger cached previews.
@@ -330,6 +474,21 @@ Measured on the real 25,793-photo catalog:
 | Same 24 images from the decoded cache | 0.109 ms |
 | Decoded cache after a 256-image stress pass | 133,640,192 bytes of 134,217,728 |
 | Local similarity request, first / warm | 879.9 / 222.6 ms |
+
+Whole-window measurements on 2026-12-27 with a copy of a 47,158-photo catalog, in a release build with no window on screen:
+
+| Action | Before | After |
+| --- | ---: | ---: |
+| Select the next photo with 5,000 photos in the gallery, median | 19-21 ms | 2-3 ms |
+| Load and show one more page of 250 photos, median | 71-81 ms | 18-21 ms |
+| Show the next large preview, median | 37-70 ms | 34-39 ms |
+| Scroll by 90 points, median / 95th percentile | 2.6-3.1 / 4.9-5.5 ms | 2.1-2.4 / 3.6-5.8 ms |
+
+Reproduce them against a running service that holds a copy of a library:
+
+```bash
+LATENT_BENCHMARK_URL=http://127.0.0.1:8897 scripts/test-macos.sh --filter InteractionBenchmarks
+```
 
 These are component measurements, not a frame-rate result or a cold-filesystem benchmark.
 The benchmark separately fetched the entire catalog in 21.18 seconds through 104 API pages; the application does not perform that full-catalog fetch at startup.
@@ -417,9 +576,10 @@ Pre-change catalog and workspace backups are kept under `var/backups/navigation-
 
 ## Remaining scope
 
-The app does not yet bundle a Python runtime, replace the backend in Swift, implement a RAW processing engine, or expose every existing web Curator/motif workflow.
+The app does not yet bundle a Python runtime or replace the backend in Swift.
+Editing is out of scope since December 2026; the PhotoLab handoff covers it.
 Explicit ownership of a supplied Python runtime is supported as described above.
-Those workflows remain available through the existing web interface and CLI where already implemented.
+Grounded Curator notes (for any selected photo) and global Visual motifs are available directly in the native client alongside the existing web interface and CLI.
 Future performance claims about continuous scrolling should use frame pacing and Instruments on the target machine, including memory pressure and cold-cache conditions.
 
 The October 4 folder verification used an isolated synthetic workspace.
@@ -427,3 +587,17 @@ Native UI checks created `Projects / Travel / 2026 / Mountain study`, renamed Tr
 Model tests cover 1,100 nested folders, sibling ordering, explicit JSON null when moving to the root, per-library expansion persistence, stale-library draft rejection, and ordered additions split into requests of at most 100 photos.
 Backend tests additionally cover concurrent moves, cycle rejection, folder removal preserving item order, schema 3 migration, and non-recursive import/export at 1,100 levels.
 The sidebar caps visual indentation to retain readable labels and shows a depth indicator beyond that point; the stored hierarchy and manager navigation have no fixed depth limit.
+
+## Release credentials on the Mac mini
+
+The Mac mini uses the Keychain profile `mac-mini-notary` for all products in the same developer team.
+`APPLE_NOTARY_PROFILE=mac-mini-notary` is set in the machine's shell configuration.
+The profile holds the existing app-specific password; no password belongs in this repository.
+Check authentication without uploading an artifact:
+
+```sh
+xcrun notarytool history --keychain-profile "${APPLE_NOTARY_PROFILE:-mac-mini-notary}"
+```
+
+This credential check does not turn the local development build into a notarized distribution.
+Standalone packaging, Developer ID signing, artifact submission, stapling, and distribution verification remain separate release work.

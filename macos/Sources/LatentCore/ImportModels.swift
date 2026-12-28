@@ -53,11 +53,19 @@ public struct PhotoImport: Decodable, Identifiable, Sendable {
     public let pairedCount: Int?
     /// Video thumbnails and DxO exports, archived but not shown as photos.
     public let derivativeCount: Int?
+    /// Local originals that the user moved to the Trash after the cloud archive.
+    public let released: Int?
+    public let releasedBytes: Int64?
 
     public var title: String { sources.map(\.name).joined(separator: " + ") }
     public var scanning: Bool { ["scanning", "canceling"].contains(status) }
     public var scanFailed: Bool { status == "scan_failed" }
-    public var active: Bool { scanning || ["indexing", "archiving", "verifying"].contains(status) }
+    public var active: Bool { scanning || ["indexing", "archiving", "verifying", "releasing"].contains(status) }
+    public var releasing: Bool { status == "releasing" }
+    /// The cloud holds every file, and some originals still take space on this Mac.
+    public var canFreeSpace: Bool {
+        status == "archived" && destination?.cloud != nil && (released ?? fileCount) < archived
+    }
     public var previewsFinished: Bool { previewReady + previewFailed + skipped >= photoCount }
     public var label: String {
         switch status {
@@ -69,6 +77,7 @@ public struct PhotoImport: Decodable, Identifiable, Sendable {
         case "ready": "Ready to browse"
         case "archiving": "Copying originals"
         case "verifying": "Confirming cloud copy"
+        case "releasing": "Checking cloud copies"
         case "waiting_for_cloud": "Waiting for cloud confirmation"
         case "archived": destination?.cloud == nil ? "Archive verified" : "Cloud archive verified"
         case "paused": "Paused"

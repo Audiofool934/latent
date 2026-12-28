@@ -60,7 +60,7 @@ The detector introduces no persistent background process or model weights.
 
 ## Optional native organizer
 
-Latent 0.1.1 (build 3) adds **View > Time-lapse organizer**, also available from the puzzle-piece button at the bottom of the sidebar.
+Latent 0.1.1 (build 3) adds **View > Time-lapse organizer**, also available as **Time-lapses** in the sidebar.
 The organizer is optional; ordinary import and browsing do not run detection.
 **Find candidates** explicitly scans local metadata and lists proposals for review.
 **Group** accepts a candidate, while **Ungroup** returns it to the candidate list and restores its individual photos in Timeline.

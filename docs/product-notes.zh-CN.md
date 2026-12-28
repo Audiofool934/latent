@@ -92,7 +92,9 @@ Latent 解决的是档案被动沉睡的问题。
 
 ## Product thesis
 
-Latent 不是另一个备份客户端、通用相册管理器或 RAW 编辑器。
+Latent 不是另一个备份客户端或通用相册管理器。
+2026 年 12 月 28 日确定：Latent 不做照片编辑，裁剪、调色和降噪都交给 DxO PhotoLab。
+Latent 负责本地与云端 RAW 的预览，以及星级、Pick 和 Reject 这一轮初选，见[原生客户端文档](native-macos.md#full-resolution)。
 它是一层建立在可信摄影档案之上的个人工作空间：
 
 1. 快速看见整个档案，而不必先下载原片。
@@ -203,7 +205,6 @@ MVP 包含：
 ## Non-goals
 
 - 替代 aDrive 或承担云备份职责
-- 替代 DxO PhotoLab 的 RAW 调色与降噪
 - 自动整理或重写远端目录结构
 - 以聊天机器人包装一个普通文件浏览器
 - 在缺乏出处时为照片编造地点、人物或故事

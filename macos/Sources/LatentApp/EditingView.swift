@@ -4,26 +4,15 @@ import SwiftUI
 
 struct EditingView: View {
     @Bindable var model: LibraryModel
-    @Environment(\.dismiss) private var dismiss
     @State private var showingLocations = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Editing").font(.title2.bold())
-                    Text("Edit working copies, then choose the finished photos to save.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Locations…") { showingLocations = true }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            SheetConnectionBanner(model: model)
+        SheetFrame(model: model, title: "Editing", subtitle: "Edit working copies, then choose the finished photos to save.",
+                   size: CGSize(width: 760, height: 640)) {
+            Button("Locations…") { showingLocations = true }
+        } content: {
             if let error = model.editingErrorMessage ?? model.errorMessage {
-                HStack {
-                    Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-                    Spacer()
+                MessageBar(text: error) {
                     Button("Check status") { Task { await model.refreshEditing() } }
                         .disabled(!model.service.isConnected || model.editingBusy)
                 }
@@ -31,6 +20,7 @@ struct EditingView: View {
             if model.batches.isEmpty {
                 ContentUnavailableView("No editing batches", systemImage: "slider.horizontal.3",
                     description: Text("Select photos in your library and choose Edit in PhotoLab."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -39,8 +29,6 @@ struct EditingView: View {
                 }
             }
         }
-        .padding(26).frame(width: 740, height: 620)
-        .preferredColorScheme(.dark)
         .task { await model.refreshEditing() }
         .sheet(isPresented: $showingLocations) { LocationsView(model: model) }
     }
@@ -58,7 +46,7 @@ struct EditingView: View {
                 if batch.transferring { ProgressView().controlSize(.small) }
                 Button("Show folder", systemImage: "folder") {
                     NSWorkspace.shared.open(URL(fileURLWithPath: batch.folder, isDirectory: true))
-                }.buttonStyle(.glass)
+                }.buttonStyle(.bordered)
             }
             Text(batch.folder).font(.caption.monospaced()).foregroundStyle(.secondary)
                 .textSelection(.enabled).lineLimit(2)
@@ -68,15 +56,15 @@ struct EditingView: View {
                 Text("\(PhotoFormatting.bytes(batch.bytesDone)) of \(PhotoFormatting.bytes(batch.bytesTotal))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let error = batch.error { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = batch.error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             if ["ready", "prepared", "saved", "cloud_verified"].contains(batch.status) {
                 Text("Save PhotoLab settings as .dop sidecars. Export finished photos into this editing folder (a subfolder is fine), then review the files below.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    Button("Open in PhotoLab") { model.openInPhotoLab(batch) }.buttonStyle(.glass)
+                    Button("Open in PhotoLab") { model.openInPhotoLab(batch) }.buttonStyle(.bordered)
                     Button(batch.status == "prepared" ? "Refresh files" : "Review finished photos…") {
                         model.editAction(batch, action: "prepare")
-                    }.buttonStyle(.glass).disabled(model.editingBusy || !model.workspaceWritable)
+                    }.buttonStyle(.bordered).disabled(model.editingBusy || !model.workspaceWritable)
                 }
             }
             if batch.status == "prepared" {
@@ -112,14 +100,14 @@ struct EditingView: View {
                 }
                 Button("Upload edits", systemImage: "icloud.and.arrow.up") {
                     model.editAction(batch, action: "finish", policy: model.editingPolicy(for: batch))
-                }.buttonStyle(.glassProminent)
+                }.buttonStyle(.borderedProminent)
                     .disabled((model.editingPolicy(for: batch)).isEmpty || model.editingBusy || !model.workspaceWritable)
                 }
             }
             if ["needs_attention", "interrupted"].contains(batch.status) {
                 if ["upload", "cleanup"].contains(batch.phase) {
                     Button("Verify cloud copies") { model.editAction(batch, action: "verify") }
-                        .buttonStyle(.glassProminent).disabled(model.editingBusy || !model.workspaceWritable)
+                        .buttonStyle(.borderedProminent).disabled(model.editingBusy || !model.workspaceWritable)
                     Text("Checks the existing upload and keeps every local working file.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -127,39 +115,37 @@ struct EditingView: View {
                     Button("Review files again") {
                         model.editAction(batch, action: "prepare")
                     }
-                        .buttonStyle(.glass).disabled(model.editingBusy || !model.workspaceWritable)
+                        .buttonStyle(.bordered).disabled(model.editingBusy || !model.workspaceWritable)
                 }
                 Button("Retry transfer") { model.editAction(batch, action: "resume") }
-                    .buttonStyle(.glass).disabled(model.editingBusy || !model.workspaceWritable || model.batches.contains(where: \.transferring))
+                    .buttonStyle(.bordered).disabled(model.editingBusy || !model.workspaceWritable || model.batches.contains(where: \.transferring))
             }
             if batch.status == "complete" {
                 Label(batch.cleanupPolicy == "keep_exports" ? "Cloud copies verified. Cached RAWs removed; exports and sidecars kept here." : "Cloud copies verified. Reviewed working files removed.", systemImage: "checkmark.icloud")
-                    .font(.callout).foregroundStyle(.green)
+                    .font(.callout).foregroundStyle(LatentStyle.success)
             }
             if batch.status == "saved" {
                 Label("Selected photos saved and checked in the output folder. All working files are kept.", systemImage: "checkmark.folder")
-                    .font(.callout).foregroundStyle(.green)
+                    .font(.callout).foregroundStyle(LatentStyle.success)
                 Text("For cloud mounts, check CloudDrive2 for upload completion.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let path = batch.uploadDestination {
                     Button("Show output folder") { NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                 }
             }
             if batch.status == "waiting_cloud" {
                 Text("CloudDrive is still confirming the upload. All local files are kept.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Verify cloud copies") { model.editAction(batch, action: "verify") }
-                    .buttonStyle(.glass).disabled(model.editingBusy || !model.workspaceWritable)
+                    .buttonStyle(.bordered).disabled(model.editingBusy || !model.workspaceWritable)
             }
             if ["uploaded", "cloud_verified"].contains(batch.status) {
                 Label("Cloud hashes verified. Local files are still kept.", systemImage: "checkmark.icloud")
-                    .font(.callout).foregroundStyle(.green)
+                    .font(.callout).foregroundStyle(LatentStyle.success)
             }
         }
-        .padding(18)
-        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.08)))
+        .card()
     }
 }
 
@@ -212,7 +198,7 @@ private struct FinishedPhotoReview: View {
                         }
                     }.font(.caption)
                     Text(upload.remotePath.isEmpty ? "Choose the original photo to preserve its folder hierarchy." : upload.remotePath)
-                        .font(.caption.monospaced()).foregroundStyle(upload.remotePath.isEmpty ? .orange : .secondary)
+                        .font(.caption.monospaced()).foregroundStyle(upload.remotePath.isEmpty ? LatentStyle.warning : .secondary)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 4)
             }
@@ -220,7 +206,7 @@ private struct FinishedPhotoReview: View {
                 .font(.caption).foregroundStyle(.secondary)
             Button("Save \(selected.count) photos to output folder", systemImage: "arrow.up.doc") {
                 model.editAction(batch, action: "finish", exports: selections)
-            }.buttonStyle(.glassProminent)
+            }.buttonStyle(.borderedProminent)
                 .disabled(selected.isEmpty || selections.count != selected.count || model.editingBusy || !model.workspaceWritable)
         }.disabled(model.editingBusy)
             .onChange(of: batch.uploads.map(\.localPath)) { _, paths in

@@ -35,13 +35,25 @@ Path(sys.argv[1]).write_text(json.dumps({
 PY
 # macOS ties privacy permissions, such as access to CloudDrive's data, to the signing identity.
 # An ad hoc signature changes with every build, so those permissions would be lost on each rebuild.
-task_identity="$(security find-identity -v -p codesigning 2>/dev/null \
-    | awk '/"Apple Development: /{print $2; exit}' || true)"
+task_team="${LATENT_SIGNING_TEAM-DAK5S3455A}"
+task_identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+task_identity=""
+if [[ -n "$task_team" ]]; then
+    task_identity="$(printf '%s\n' "$task_identities" \
+        | awk -v team="($task_team)\"" 'index($0, "\"Developer ID Application: ") && index($0, team) {print $2; exit}')"
+fi
+if [[ -z "$task_identity" ]]; then
+    task_identity="$(printf '%s\n' "$task_identities" \
+        | awk 'index($0, "\"Developer ID Application: ") {print $2; exit}')"
+fi
 if [[ -n "$task_identity" ]] && codesign --force --sign "$task_identity" "$task_app"; then
-    printf '%s\n' "Signed with the Apple Development identity." >&2
+    printf '%s\n' "Signed with Developer ID Application identity $task_identity." >&2
 else
     if [[ -n "$task_identity" ]]; then
-        printf '%s\n' "Could not sign with the Apple Development identity; using an ad hoc signature." \
+        printf '%s\n' "Could not sign with Developer ID Application identity $task_identity; using an ad hoc signature." \
+            "macOS privacy permissions, such as CloudDrive data access, must be granted again." >&2
+    else
+        printf '%s\n' "No valid Developer ID Application identity found; using an ad hoc signature." \
             "macOS privacy permissions, such as CloudDrive data access, must be granted again." >&2
     fi
     codesign --force --sign - "$task_app"
