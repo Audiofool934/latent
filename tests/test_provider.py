@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import threading
 from email.message import Message
 
 import pytest
@@ -40,23 +39,16 @@ class FullBodyResponse:
 
 
 def test_range_source_refuses_full_body_before_reading(monkeypatch: pytest.MonkeyPatch) -> None:
-    source = object.__new__(CloudDriveRangeSource)
-    source.remote_path = "/cloud/sample.ARW"
-    source.endpoint = "127.0.0.1:29798"
-    source.http_scheme = "http"
-    source._lock, source._link_lock = threading.Lock(), threading.Lock()
-    source._cached_link = None
-    source.timeout_seconds = 30.0
-    source.range_requests = 0
-    source.bytes_transferred = 0
-    source.metadata_elapsed_ms = 0
-    source.asset = RemoteAsset(
+    asset = RemoteAsset(
         provider="test",
         remote_id="sample",
-        remote_path=source.remote_path,
+        remote_path="/cloud/sample.ARW",
         name="sample.ARW",
         size_bytes=10_000,
     )
+    monkeypatch.setattr("latent.provider._load_device_token", lambda _: "token")
+    monkeypatch.setattr(CloudDriveRangeSource, "_load_asset", lambda _: asset)
+    source = CloudDriveRangeSource(asset.remote_path)
     source._download_info = lambda: FakeDownloadInfo()
     response = FullBodyResponse()
     monkeypatch.setattr("latent.provider.urlopen", lambda *args, **kwargs: response)

@@ -28,6 +28,13 @@ _SPEED_SECONDS = 5.0
 _COPY_FOLDER = re.compile(r"^[0-9a-f]{32}$")
 
 
+class _Crowded(Exception):
+    """This connection gets nothing while the other one does. It saved `done` bytes of its chunk."""
+
+    def __init__(self, done: int) -> None:
+        self.done = done
+
+
 class _Superseded(Exception):
     """Another photo is needed first; the partial copy stays and resumes later."""
 
@@ -177,7 +184,10 @@ class OriginalsCache:
                 if record is None:
                     self._transfer = self._worker = None
                     return
-                transfer = self._transfer = _Transfer(_key(record), int(record["size_bytes"]))
+                size = int(record["size_bytes"])
+                transfer = self._transfer = _Transfer(
+                    _key(record), size, _Partial(self._path(record), size).bytes_done()
+                )
             error = None
             try:
                 self._copy(record, transfer)
@@ -247,23 +257,34 @@ class OriginalsCache:
         self._make_room(size - done)
         partial.prepare()
         transfer.begin(done)
-        missing = deque(partial.missing())
+        missing = deque((index, 0) for index in partial.missing())
         failures: list[Exception] = []
+        active, sharing = min(CONNECTIONS, len(missing)), threading.Lock()
 
         def copy_chunks() -> None:
-            try:
-                while not transfer.stopped and not failures:
-                    try:
-                        index = missing.popleft()
-                    except IndexError:
+            nonlocal active
+            while not transfer.stopped and not failures:
+                with sharing:
+                    if not missing:
+                        active -= 1
                         return
-                    _copy_chunk(source, partial, index, transfer)
-            except _Superseded:
-                pass
-            except Exception as error:
-                failures.append(error)
+                    index, saved = missing.popleft()
+                try:
+                    _copy_chunk(source, partial, index, transfer, saved)
+                except _Crowded as crowded:
+                    # The drive allows fewer connections. Give the chunk back to the other one.
+                    with sharing:
+                        missing.appendleft((index, crowded.done))
+                        if active > 1:
+                            active -= 1
+                            return
+                except _Superseded:
+                    return
+                except Exception as error:
+                    failures.append(error)
+                    return
 
-        threads = [_thread(copy_chunks) for _ in range(min(CONNECTIONS, len(missing)))]
+        threads = [_thread(copy_chunks) for _ in range(active)]
         for thread in threads:
             self._await(transfer, thread)
         if failures:
@@ -319,11 +340,11 @@ class OriginalsCache:
 class _Transfer:
     """Live progress of one copy, shared by its connections."""
 
-    def __init__(self, key: str, size: int) -> None:
+    def __init__(self, key: str, size: int, done: int = 0) -> None:
         self.key = key
         self.size = size
         self._lock = threading.Lock()
-        self._done = 0
+        self._done = done
         self._waiting = 0
         self._samples: deque[tuple[float, int]] = deque()
         self._stop = threading.Event()
@@ -339,6 +360,11 @@ class _Transfer:
         with self._lock:
             self._done = done
             self._samples = deque([(time.monotonic(), done)])
+
+    @property
+    def done(self) -> int:
+        with self._lock:
+            return self._done
 
     def add(self, count: int) -> None:
         with self._lock:
@@ -424,9 +450,12 @@ class _Partial:
         self.marks.unlink(missing_ok=True)
 
 
-def _copy_chunk(source: Any, partial: _Partial, index: int, transfer: _Transfer) -> None:
+def _copy_chunk(
+    source: Any, partial: _Partial, index: int, transfer: _Transfer, done: int = 0,
+) -> None:
+    """Copy the rest of one chunk, of which `done` bytes are saved."""
     start, length = index * CHUNK_SIZE, partial.length(index)
-    waits, done = iter(RETRY_WAITS), 0
+    waits, total = iter(RETRY_WAITS), transfer.done
     descriptor = os.open(partial.data, os.O_WRONLY)
     try:
         while done < length:
@@ -448,8 +477,10 @@ def _copy_chunk(source: Any, partial: _Partial, index: int, transfer: _Transfer)
                 if not _is_temporary(error):
                     raise
                 if done > before:
-                    waits = iter(RETRY_WAITS)
+                    waits, total = iter(RETRY_WAITS), transfer.done
                 wait = next(waits, None)
+                if wait is None and transfer.done > total:
+                    raise _Crowded(done) from error
                 if wait is None:
                     raise ConfigurationError(
                         f"The download stopped: {error}. The part on this Mac is kept"
