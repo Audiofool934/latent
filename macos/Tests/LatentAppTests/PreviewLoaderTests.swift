@@ -81,7 +81,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 return json(["originals": asked.map { id -> [String: Any] in
                     let path = fixture.files[id], failure = isRequested ? fixture.originalFailure : nil
                     return ["asset_id": id, "status": path != nil ? "ready" : failure != nil ? "failed" : isRequested ? "downloading" : "missing",
-                            "path": path ?? NSNull(), "error": failure ?? NSNull(), "bytes_done": 10, "bytes_total": 40,
+                            "path": path ?? NSNull(), "error": failure ?? NSNull(), "bytes_done": 10_000_000, "bytes_total": 40_000_000,
                             "embedded": fixture.hasEmbedded ? ["offset": 0, "length": 1, "orientation": 1] : NSNull()]
                 }])
             case "/api/originals/selection":
@@ -237,7 +237,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             CloudProtocol.fixture.withLock { $0.downloads = [1: path]; $0.pollsUntilDownloaded = 5 }
             let started = ContinuousClock.now
             let work = loadFull(try photo(1), urgent: true, automatic: false)
-            try await waitUntil { loader.full == .downloading(done: 10, total: 40, retrying: false) }
+            try await waitUntil { if case .downloading(let original) = loader.full { original.bytesDone == 10_000_000 } else { false } }
             #expect(ContinuousClock.now - started < .milliseconds(290) && requests == [[1]])
             await work.value
             #expect(loader.full == .ready && loader.picture != nil)
@@ -248,7 +248,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         CloudProtocol.fixture.withLock { $0.originalFailure = "The drive is offline" }
         // A setting turns it off.
         await loadFull(try photo(1), automatic: false).value
-        #expect(loader.full == .waiting(bytes: 40) && requests.isEmpty)
+        #expect(loader.full == .waiting(bytes: 40_000_000) && requests.isEmpty)
         // Paging on before the time is over asks for nothing.
         let passing = loadFull(try photo(2))
         try await Task.sleep(for: .milliseconds(100))
@@ -308,13 +308,11 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
 
     @Test func aSelectionReportsItsProgressAndResult() async throws {
         let download = OriginalsDownloadModel(client: client, poll: .milliseconds(20))
-        var notices: [String] = []
-        download.notify = { notices.append($0) }
         download.start([1, 2], dataID: "d")
         try await waitUntil { download.progress != nil }
-        #expect(OriginalsDownloadBar.summary(try #require(download.progress)).hasPrefix("0 of 2 RAW files on this Mac"))
-        try await waitUntil { !notices.isEmpty }
-        #expect(download.progress == nil && notices == ["2 RAW files are on this Mac"])
+        #expect(DownloadText.line(try #require(download.progress)).hasPrefix("0 of 2 RAW files on this Mac"))
+        try await waitUntil { download.result != nil }
+        #expect(download.progress == nil && download.result == "2 RAW files are on this Mac")
 
         CloudProtocol.fixture.withLock { $0.selectionFails = true }
         download.start([1, 2], dataID: "d")
@@ -325,18 +323,30 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         #expect(download.progress == nil && download.errorMessage == nil)
     }
 
-    @Test func aDownloadSaysHowLongItStillTakes() throws {
+    @Test func aDownloadSaysHowLongItStillTakesOrWhyItWaits() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        func progress(_ done: Int, speed: String, retrying: Bool = false) throws -> OriginalProgress {
-            OriginalProgress(original: try decoder.decode(LocalOriginal.self, from: Data(#"""
-                {"asset_id":1,"status":"downloading","path":null,"error":null,"bytes_done":\#(done),"bytes_total":40000000,
-                 "bytes_per_second":\#(speed),"retrying":\#(retrying)}
+        func line(_ done: Int, speed: String = "null", retrying: Bool = false, status: String = "downloading",
+                  waitingFor: String = "null") throws -> String {
+            DownloadText.line(try decoder.decode(LocalOriginal.self, from: Data(#"""
+                {"asset_id":1,"status":"\#(status)","path":null,"error":null,"bytes_done":\#(done),"bytes_total":40000000,
+                 "bytes_per_second":\#(speed),"retrying":\#(retrying),"waiting_for":\#(waitingFor)}
                 """#.utf8)))
         }
-        #expect(try progress(0, speed: "null").title == "Waiting for the original…")
-        #expect(try progress(20_000_000, speed: "2000000").detail.hasSuffix("10 s left"))
-        #expect(try progress(1_000_000, speed: "100000").detail.hasSuffix("7 min left"))
-        #expect(try progress(1_000_000, speed: "100000", retrying: true).title.hasPrefix("The connection stopped"))
+        #expect(try line(0).hasPrefix("Waiting for full resolution"))
+        #expect(try line(20_000_000, speed: "2000000").hasSuffix("/s · 10 s left"))
+        #expect(try line(1_000_000, speed: "100000").hasSuffix("7 min left"))
+        #expect(try line(1_000_000, speed: "100000", retrying: true).hasPrefix("Connection lost"))
+        #expect(try line(0, status: "queued", waitingFor: #""selection""#).hasPrefix("Full resolution waits for the RAW files you chose"))
+
+        func chosen(_ done: Int, waitingFor: String = "null", speed: String = "null") throws -> String {
+            DownloadText.line(try decoder.decode(OriginalsDownload.self, from: Data(#"""
+                {"total":1,"ready":0,"failed":0,"active":true,"bytes_done":\#(done),"bytes_total":80000000,"error":null,
+                 "bytes_per_second":\#(speed),"retrying":false,"waiting_for":\#(waitingFor)}
+                """#.utf8)))
+        }
+        #expect(try chosen(0, waitingFor: #""photo""#).contains("Waiting for the photo on screen"))
+        #expect(try chosen(0).contains("Waiting for the cloud drive"))
+        #expect(try chosen(40_000_000, speed: "1000000").hasSuffix("40 s left"))
     }
 }

@@ -114,3 +114,32 @@ def test_service_opens_a_local_original_in_place(tmp_path: Path) -> None:
             handle.write(b"changed")
         changed = _get_json(f"{url}?ids={photo['id']}")[0]["originals"][0]
         assert changed["status"] == "missing" and changed["path"] is None
+
+
+def test_chosen_raws_go_before_large_originals_that_start_by_themselves(cloud) -> None:
+    drive, originals, pictures = cloud
+    large = os.urandom(17 * 1024 * 1024)
+    items = {}
+    for identifier, (name, data) in enumerate(
+        {"chosen": RAW, "viewed": large, "small": RAW}.items(), start=1
+    ):
+        items[name] = {**record(f"{name}.ARW", data), "id": identifier, "fingerprint": name}
+        drive.files[f"/archive/{name}.ARW"] = data
+    drive.link_wait = 0.3
+    originals.download([items["chosen"]])
+    wait_until(lambda: originals.status(items["chosen"])["status"] == "downloading")
+    pictures.request([items["viewed"]])
+    waiting = pictures.status(items["viewed"])
+    assert (waiting["status"], waiting["waiting_for"]) == ("queued", "selection")
+    assert originals.selection()["waiting_for"] is None
+    # A small download takes seconds, and somebody who zoomed in waits for any size.
+    pictures.request([items["small"]])
+    assert originals.selection()["waiting_for"] == "photo"
+    pictures.request([items["viewed"]], urgent=True)
+    assert originals.selection()["waiting_for"] == "photo"
+    pictures.request([items["viewed"]])
+    wait_until(lambda: pictures.status(items["viewed"])["status"] == "ready")
+    done = originals.selection()
+    assert done["ready"] == 1 and not done["active"] and done["waiting_for"] is None
+    order = [path for path, _, _ in drive.ranges]
+    assert order.index("/archive/chosen.ARW") < order.index("/archive/viewed.ARW")

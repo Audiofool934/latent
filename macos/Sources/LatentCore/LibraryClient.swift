@@ -23,8 +23,8 @@ private struct SequenceLocationBody: Encodable, Sendable {
 }
 
 private struct PhotoWorkList: Encodable, Sendable {
-    let asset_ids: [Int]; let expected_data_id: String
-    init(_ ids: [Int], _ dataID: String) { asset_ids = ids; expected_data_id = dataID }
+    let asset_ids: [Int]; let expected_data_id: String; let urgent: Bool?
+    init(_ ids: [Int], _ dataID: String, urgent: Bool? = nil) { asset_ids = ids; expected_data_id = dataID; self.urgent = urgent }
 }
 
 private final class LocalServiceSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
@@ -416,9 +416,10 @@ public final class LibraryClient: Sendable {
     }
 
     /// Asks the service to bring full resolutions to this Mac, the photo on screen first.
-    public func requestOriginals(_ ids: [Int], dataID: String) async throws -> [LocalOriginal] {
+    /// `urgent` means that the user zoomed in and waits for it.
+    public func requestOriginals(_ ids: [Int], dataID: String, urgent: Bool = false) async throws -> [LocalOriginal] {
         let response: LocalOriginals = try await send("api/originals", method: "POST",
-            body: PhotoWorkList(ids, dataID))
+            body: PhotoWorkList(ids, dataID, urgent: urgent))
         return response.originals
     }
 

@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from uuid import UUID, uuid4
@@ -30,6 +30,7 @@ from .formats import (
     is_derivative,
 )
 from .locations import LocationsStore, check_folder, contained_path, folder_identity, row_asset
+from .originals import is_temporary
 from .preview import PreviewPipeline
 from .sequence_links import filename
 from .storage import CacheManager, StateStore
@@ -45,6 +46,9 @@ SCAN_STATUSES = {"scanning", "canceling", "scan_failed"}
 
 # A slow upload is not a failure, so a larger file gets more time for its cloud confirmation.
 _CONFIRMATION_BYTES = 32 * 1024 * 1024
+# Most of the time for a small preview is the wait for the cloud. Drives limit connections,
+# and the viewer needs some as well, so this stays low.
+CLOUD_PREVIEW_WORKERS = 2
 
 
 def move_to_trash(path: Path) -> None:
@@ -808,50 +812,90 @@ class ImportManager:
 
     def _previews(self, identifier: str) -> None:
         batch = self._batch(identifier)
-        with StateStore(self.locations.state_dir) as store:
-            pipeline = PreviewPipeline(store, CacheManager(store))
-            for item in self.files(identifier):
-                self._checkpoint()
-                if item["role"] != "photo" or item["preview_state"] == "ready":
-                    continue
-                source = self._source(batch, item)
-                if self._hidden(store, source, item):
-                    self._file_update(item["id"], preview_state="skipped", archive_state="skipped")
-                    continue
-                self._update(identifier, current_path=item["name"])
-                try:
-                    self._local(source, item)
-                    asset = filesystem_asset(source, item["relative"])
-                    if source["legacy"]:
-                        existing = store.connection.execute(
-                            "SELECT * FROM assets WHERE provider=? AND remote_path=?",
-                            (source["provider"], asset.remote_path),
-                        ).fetchone()
-                        if existing and existing["size_bytes"] == asset.size_bytes:
-                            asset = row_asset(existing)
-                    result = pipeline.run(range_source(source, asset), reuse_contact=True)
-                    row = store.connection.execute(
-                        "SELECT capture_at FROM assets WHERE id=?", (result.asset_id,)
-                    ).fetchone()
-                    day = self._capture_day(row[0])
-                    self._file_update(
-                        item["id"],
-                        preview_state="ready",
-                        preview_error=None,
-                        asset_id=result.asset_id,
-                        capture_day=day,
-                    )
-                except Exception as error:
-                    self._file_update(item["id"], preview_state="failed", preview_error=str(error))
-            failed = self.get(identifier)["preview_failed"]
-            self._update(
-                identifier,
-                status="needs_attention" if failed else "ready",
-                current_path="",
-                error=f"{failed} photos need preview attention. Other photos are available."
-                if failed
-                else None,
+        waiting = deque(
+            item for item in self.files(identifier)
+            if item["role"] == "photo" and item["preview_state"] != "ready"
+        )
+        in_cloud = any((source.get("folder") or {}).get("cloud") for source in batch["sources"])
+        retry: list[dict] = []
+        stopped: list[Exception] = []
+
+        def work(again: list[dict] | None) -> None:
+            try:
+                with StateStore(self.locations.state_dir) as store:
+                    pipeline = PreviewPipeline(store, CacheManager(store))
+                    while not stopped:
+                        self._checkpoint()
+                        try:
+                            item = waiting.popleft()
+                        except IndexError:
+                            return
+                        self._preview(identifier, batch, item, store, pipeline, again)
+            except Exception as error:  # Raised again below, for the whole import.
+                stopped.append(error)
+
+        helpers = [
+            threading.Thread(target=work, args=(retry,), name="latent-import-preview", daemon=True)
+            for _ in range(min(CLOUD_PREVIEW_WORKERS if in_cloud else 1, len(waiting)) - 1)
+        ]
+        for helper in helpers:
+            helper.start()
+        work(retry)
+        for helper in helpers:
+            helper.join()
+        # A busy drive can refuse a photo. By now it has had a pause, so ask once more.
+        if retry and not stopped:
+            waiting.extend(retry)
+            work(None)
+        if stopped:
+            raise stopped[0]
+        failed = self.get(identifier)["preview_failed"]
+        self._update(
+            identifier,
+            status="needs_attention" if failed else "ready",
+            current_path="",
+            error=f"{failed} photos need preview attention. Other photos are available."
+            if failed
+            else None,
+        )
+
+    def _preview(
+        self, identifier: str, batch: dict, item: dict, store: StateStore,
+        pipeline: PreviewPipeline, again: list[dict] | None,
+    ) -> None:
+        """Index one photo. A temporary failure goes on the `again` list, if there is one."""
+        source = self._source(batch, item)
+        if self._hidden(store, source, item):
+            self._file_update(item["id"], preview_state="skipped", archive_state="skipped")
+            return
+        self._update(identifier, current_path=item["name"])
+        try:
+            self._local(source, item)
+            asset = filesystem_asset(source, item["relative"])
+            if source["legacy"]:
+                existing = store.connection.execute(
+                    "SELECT * FROM assets WHERE provider=? AND remote_path=?",
+                    (source["provider"], asset.remote_path),
+                ).fetchone()
+                if existing and existing["size_bytes"] == asset.size_bytes:
+                    asset = row_asset(existing)
+            result = pipeline.run(range_source(source, asset), reuse_contact=True)
+            row = store.connection.execute(
+                "SELECT capture_at FROM assets WHERE id=?", (result.asset_id,)
+            ).fetchone()
+            self._file_update(
+                item["id"],
+                preview_state="ready",
+                preview_error=None,
+                asset_id=result.asset_id,
+                capture_day=self._capture_day(row[0]),
             )
+        except Exception as error:
+            in_cloud = bool((source.get("folder") or {}).get("cloud"))
+            if again is not None and in_cloud and is_temporary(error):
+                again.append(item)
+                return
+            self._file_update(item["id"], preview_state="failed", preview_error=str(error))
 
     @staticmethod
     def _companion(item: dict, items: list[dict]) -> dict | None:

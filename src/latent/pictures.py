@@ -14,6 +14,8 @@ from .originals import OriginalsCache
 
 # A smaller picture inside a RAW file is a preview, not the full resolution.
 MINIMUM_EMBEDDED_BYTES = 512 * 1024
+# A download of this size takes seconds, also on a slow drive. A whole RAW file is larger.
+SMALL_DOWNLOAD_BYTES = 16 * 1024 * 1024
 _JPEG_START = b"\xff\xd8"
 
 
@@ -62,11 +64,21 @@ class FullPictures:
         self.originals = originals
         self.local_original = local_original
 
-    def request(self, records: Sequence[dict[str, Any]]) -> None:
-        """Replace the downloads. The first photo is the one on screen."""
-        self.originals.request(
-            [self._download(record) for record in records if self._local(record) is None]
-        )
+    def request(self, records: Sequence[dict[str, Any]], *, urgent: bool = False) -> None:
+        """Replace the downloads. The first photo is the one on screen.
+
+        With `urgent`, the user zoomed in and waits for it. A whole RAW file that only starts
+        by itself comes after the RAW files that the user chose to download.
+        """
+        first: list[dict[str, Any]] = []
+        later: list[dict[str, Any]] = []
+        for index, record in enumerate(records):
+            if self._local(record) is None:
+                item = self._download(record)
+                small = "whole" in item or item["size_bytes"] <= SMALL_DOWNLOAD_BYTES
+                soon = small or (urgent and index == 0)
+                (first if soon else later).append(item)
+        self.originals.request(first, later)
 
     def status(self, record: dict[str, Any]) -> dict[str, Any]:
         embedded = embedded_picture(record)
@@ -74,6 +86,7 @@ class FullPictures:
         if path := self._local(record):
             size = record["size_bytes"]
             return {
+                "original_is_local": True, "waiting_for": None,
                 "asset_id": record["id"], "status": "ready", "path": str(path), "error": None,
                 "bytes_done": size, "bytes_total": size, "bytes_per_second": None,
                 "retrying": False, "embedded": embedded and {
@@ -82,7 +95,7 @@ class FullPictures:
             }
         result = self.originals.status(self._download(record))
         return {
-            **result,
+            **result, "original_is_local": False,
             "embedded": embedded and {"offset": 0, "length": embedded[1], **picture},
         }
 

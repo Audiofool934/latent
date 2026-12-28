@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from .errors import ConfigurationError
+from .originals import is_temporary
 from .preview import PreviewPipeline
 from .storage import CacheManager, StateStore
 
 # The photo on screen can start while an older request still waits for the cloud.
 WORKERS = 2
+# A busy cloud drive refuses a request now and then. The viewer sees an error only after these.
+RETRY_WAITS = (2.0, 6.0)
 
 
 class _Superseded(Exception):
@@ -29,6 +33,7 @@ class PreviewFetcher:
         self._wanted: list[dict[str, Any]] = []
         self._active: set[int] = set()
         self._errors: dict[int, str] = {}
+        self._failures: dict[int, tuple[int, float]] = {}  # Failed attempts, and when to retry.
         self._workers: list[threading.Thread] = []
         self._stopped = False
 
@@ -57,6 +62,8 @@ class PreviewFetcher:
             self._wanted = [record for record in records if not record["preview_path"]]
             for record in records:
                 self._errors.pop(record["id"], None)
+            wanted = {record["id"] for record in self._wanted}
+            self._failures = {key: v for key, v in self._failures.items() if key in wanted}
             while len(self._workers) < min(WORKERS, len(self._wanted)):
                 worker = threading.Thread(target=self._run, name="latent-previews", daemon=True)
                 self._workers.append(worker)
@@ -74,7 +81,23 @@ class PreviewFetcher:
         return {"status": "loading" if waiting else "missing", "error": None}
 
     def _next(self) -> dict[str, Any] | None:
-        return next((item for item in self._wanted if item["id"] not in self._active), None)
+        now = time.monotonic()
+        return next((
+            item for item in self._wanted
+            if item["id"] not in self._active
+            and self._failures.get(item["id"], (0, 0.0))[1] <= now
+        ), None)
+
+    def _until_retry(self) -> float | None:
+        times = [when for key, (_, when) in self._failures.items() if key not in self._active]
+        return max(0.0, min(times) - time.monotonic()) if times else None
+
+    def _retries(self, identifier: int, failure: Exception) -> bool:
+        attempts = self._failures.get(identifier, (0, 0.0))[0]
+        if attempts >= len(RETRY_WAITS) or not is_temporary(failure):
+            return False
+        self._failures[identifier] = (attempts + 1, time.monotonic() + RETRY_WAITS[attempts])
+        return True
 
     def _run(self) -> None:
         while True:
@@ -82,23 +105,26 @@ class PreviewFetcher:
                 while (record := self._next()) is None:
                     if self._stopped:
                         return
-                    self._changed.wait()
+                    self._changed.wait(self._until_retry())
                 identifier = record["id"]
                 self._active.add(identifier)
-            error = None
+            error: Exception | None = None
             finished = True
             try:
                 self._fetch(record)
             except _Superseded:
                 finished = False
             except Exception as failure:  # Reported for this photo; the others still load.
-                error = str(failure) or type(failure).__name__
+                error = failure
             with self._changed:
                 self._active.discard(identifier)
+                wanted = any(item["id"] == identifier for item in self._wanted)
+                if error is not None and wanted and self._retries(identifier, error):
+                    finished = False
                 if finished:
-                    wanted = any(item["id"] == identifier for item in self._wanted)
                     if error is not None and wanted:
-                        self._errors[identifier] = error
+                        self._errors[identifier] = str(error) or type(error).__name__
+                    self._failures.pop(identifier, None)
                     self._wanted = [i for i in self._wanted if i["id"] != identifier]
                 self._changed.notify_all()
 

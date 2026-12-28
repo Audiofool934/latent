@@ -125,6 +125,10 @@ final class LibraryModel {
         didSet { preferences.set(fetchesViewedOriginals, forKey: "fetchesViewedOriginals") }
     }
     let originalsDownload: OriginalsDownloadModel
+    /// The selected RAW files, and those of them that are not on this Mac.
+    private(set) var missingRAWFiles: (selection: [Int], missing: [Int])?
+    /// Grows when a RAW file may have reached this Mac, so that the photo menu checks again.
+    var rawFilesArrived = 0
     /// Outlives the preview for a moment, so that opening it again shows the photo at once.
     @ObservationIgnored let fullPictures = FullPictureStore()
     var photoInfoPositionReset = UUID()
@@ -211,7 +215,7 @@ final class LibraryModel {
         annotationQueue.didSave = { [weak self] updated, drained, rating, caption, flag in
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
         }
-        originalsDownload.notify = { [weak self] in self?.showNotice($0) }
+        originalsDownload.arrived = { [weak self] in self?.rawFilesArrived += 1 }
     }
 
     /// The place of a photo in `photos`. Use it instead of a search, because views ask often.
@@ -1255,10 +1259,36 @@ final class LibraryModel {
         service.isConnected && (1...OriginalsDownloadModel.maximum).contains(selectedRAWPhotos.count)
     }
 
+    /// Finds which of the selected RAW files still need a download.
+    func checkSelectedRAWFiles() async {
+        let ids = selectedRAWPhotos.map(\.id)
+        if missingRAWFiles?.selection != ids { missingRAWFiles = nil }
+        guard canDownloadSelection, let states = try? await client.originals(ids), !Task.isCancelled else { return }
+        missingRAWFiles = (ids, states.filter { $0.originalIsLocal != true }.map(\.assetId))
+    }
+
+    var downloadSelectionTitle: String {
+        let ids = selectedRAWPhotos.map(\.id)
+        guard let known = missingRAWFiles, known.selection == ids, !ids.isEmpty else { return "Download RAW to this Mac" }
+        if known.missing.isEmpty { return ids.count == 1 ? "RAW is on this Mac" : "All \(ids.count) RAW files are on this Mac" }
+        return ids.count == 1 ? "Download RAW to this Mac"
+            : "Download \(known.missing.count) RAW \(known.missing.count == 1 ? "file" : "files") to this Mac"
+    }
+
+    var selectedRAWFilesAreLocal: Bool {
+        missingRAWFiles.map { $0.missing.isEmpty && $0.selection == selectedRAWPhotos.map(\.id) } ?? false
+    }
+
     /// Copies the selected RAW files from the cloud to this Mac before the user needs them.
     func downloadSelection() {
         guard canDownloadSelection, let dataID = service.identity?.dataId else { return }
-        originalsDownload.start(selectedRAWPhotos.map(\.id), dataID: dataID)
+        let ids = selectedRAWPhotos.map(\.id)
+        Task {
+            // A file can arrive after the menu opened, and one on a disk of this Mac needs no copy.
+            await checkSelectedRAWFiles()
+            let missing = missingRAWFiles.flatMap { $0.selection == ids ? $0.missing : nil } ?? ids
+            if missing.isEmpty { showNotice(downloadSelectionTitle) } else { originalsDownload.start(missing, dataID: dataID) }
+        }
     }
 
     func togglePreview() {

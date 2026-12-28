@@ -220,20 +220,39 @@ Latent reads it through CloudDrive2's API and gets a photo on screen in three st
    While paging, the photo before stays for at most 120 ms, so there is no spinner between two photos and an old photo never passes for a new one.
 2. After 140 ms on the same photo, the service fetches the large preview, then those of the next two photos and the previous one.
    For a RAW file it reads only the camera's embedded preview, whose place in the file is in the catalog.
+   When a RAW file has a screen-sized picture (at least 1600 pixels) and a full-size one, the service reads the smaller one, about 0.5 MB.
    For a JPEG it asks the drive for its own preview.
-   The footer says when a sharper preview is loading, and offers **Try again** when it fails.
+   A busy drive can refuse a request, so the service asks up to two more times before the footer offers **Try again**.
 3. The full resolution follows when the user zooms in, or stays on the photo.
    See [Full resolution](#full-resolution).
 
 A download uses two connections and 4 MiB parts.
 Each finished part is recorded, so a dropped connection, an expired link, or a restart continues instead of starting again.
-The photo on screen takes the connections from background downloads at once.
+One file downloads at a time, in this order:
+
+1. The photo on screen when the user zoomed in, and downloads of at most 16 MB, such as a full-size JPEG inside a RAW file.
+2. The RAW files that the user chose to download.
+3. Larger originals that start by themselves at Fit.
+
+A download that waits says what it waits for, and a running one shows its size, speed, and time left.
 A finished copy is compared with the drive's hash before it opens.
 
 Measured through the mounts on 2026-12-27, aDrive needed about 5 seconds before the first byte of a cold file, and a 41 MiB ARW took 17 to 38 seconds.
 Google Drive needed 1.2 to 1.4 seconds before the first byte.
-The API path was tested only against a stand-in drive (`tests/cloud_drive.py`), because an agent cannot read CloudDrive2's token.
-The larger Google Drive preview, which Latent requests by changing the size in the preview link, also needs a check with a real account.
+
+A check with both real drives on 2026-12-28 used the same 10 RAW files on each, one round, before the changes above.
+All 11 downloaded files were the same on both drives.
+
+| Real drives, 2026-12-28 | aDrive | Google Drive |
+| --- | ---: | ---: |
+| First load of 10 previews | 90 s | 23 s |
+| Full-size JPEG of an A7R V or A7C II, 7 to 13 MB | 5-11 s | 1-4 s |
+| Whole A7R II RAW, 43 MB | 28 s | 7-8 s |
+| Preview of a JPEG photo | 1080 px, 31 s | 2048 px, 3 s |
+
+Six of the 10 files made the first load slow: it read their full-size JPEG and kept only a small version.
+It now reads the screen-sized picture instead, for two photos at a time.
+On a stand-in drive with aDrive's measured speed, the 10 previews went from 98.7 s and 60 MB to 16.9 s and 8 MB.
 
 ## Full resolution
 
@@ -247,9 +266,11 @@ The preview therefore shows every photo at its full resolution, so that focus ca
 - A photo on this Mac opens at full resolution at once.
   Nothing is copied first.
 - For a photo on a cloud drive, zooming in starts the download at once, and the footer shows its progress.
-  At Fit it starts after half a second when the camera put a full-size JPEG in the RAW file, and after three seconds when the whole original is needed.
+  At Fit it starts after half a second when the camera put a full-size JPEG in the RAW file or the original has at most 16 MB, as most JPEG photos do.
+  It starts after three seconds when a larger original is needed.
   View > **Download Full Resolution of Viewed Cloud Photos** turns off the downloads at Fit; it is on by default.
-- Photo actions > **Download RAW to this Mac** downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
+- Photo > **Download RAW to this Mac**, also under Photo actions, downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
+  It skips files that are already on this Mac, and says so when all of them are.
 
 ### Where the picture comes from
 
@@ -257,7 +278,7 @@ The service (`latent/pictures.py`) answers `/api/originals` with a local file, i
 
 1. The original itself in a local folder, or its verified copy in `<state-dir>/originals`.
 2. The camera's full-size JPEG inside the RAW file, when the catalog knows its place.
-   Sony's A7R V and A7C II write one of 2 to 9 MB, so a photo of 60 to 80 MB needs only that part.
+   Sony's A7R V and A7C II write one of 2 to 13 MB, so a photo of 60 to 80 MB needs only that part.
 3. The whole original.
    Sony's A7R II puts only a 1616-pixel preview in its files, so 100% needs all 42 MB.
 

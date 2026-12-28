@@ -57,8 +57,10 @@ class OriginalsCache:
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._queue: list[dict[str, Any]] = []
+        # Large originals that nobody asked for. They come after the selection.
+        self._later: list[dict[str, Any]] = []
         self._wanted: set[str] = set()
-        # A selection the user asked to keep at hand. It waits while a photo on screen needs a copy.
+        # A selection the user asked to keep at hand. Only the photo on screen goes before it.
         self._selection: list[dict[str, Any]] = []
         self._selection_queue: list[dict[str, Any]] = []
         self._transfer: _Transfer | None = None
@@ -69,18 +71,23 @@ class OriginalsCache:
     def close(self) -> None:
         with self._changed:
             self._stopped = True
-            self._queue, self._selection_queue = [], []
+            self._queue, self._selection_queue, self._later = [], [], []
             worker = self._worker
             self._changed.notify_all()
         if worker is not None:
             worker.join(timeout=35)
 
-    def request(self, records: Sequence[dict[str, Any]]) -> None:
-        """Replace the work list. The first photo is the one on screen; no photo stops the work."""
+    def request(
+        self, records: Sequence[dict[str, Any]], later: Sequence[dict[str, Any]] = ()
+    ) -> None:
+        """Replace the work list. The first photo is the one on screen; no photo stops the work.
+
+        The `later` originals also wait for the selection that the user chose to download.
+        """
         with self._changed:
             self._check_running()
-            self._wanted = {_key(record) for record in records}
-            self._queue = self._missing(records)
+            self._wanted = {_key(record) for record in (*records, *later)}
+            self._queue, self._later = self._missing(records), self._missing(later)
             self._start()
 
     def download(self, records: Sequence[dict[str, Any]]) -> None:
@@ -101,8 +108,10 @@ class OriginalsCache:
         """Progress of the selection, for one line in the app."""
         with self._lock:
             records, waiting = list(self._selection), list(self._selection_queue)
+            head, transfer = self._head(), self._transfer
         waiting_keys = {_key(record) for record in waiting}
         states = [self.status(record) for record in records]
+        own = transfer.progress() if transfer and transfer.key in waiting_keys else {}
         return {
             "total": len(records),
             "ready": sum(state["status"] == "ready" for state in states),
@@ -111,6 +120,9 @@ class OriginalsCache:
             "bytes_done": sum(state["bytes_done"] for state in states),
             "bytes_total": sum(state["bytes_total"] for state in states),
             "error": next((state["error"] for state in states if state["error"]), None),
+            "bytes_per_second": own.get("bytes_per_second"),
+            "retrying": own.get("retrying", False),
+            "waiting_for": "photo" if waiting and head and _key(head) not in waiting_keys else None,
         }
 
     def local_path(self, record: dict[str, Any]) -> Path | None:
@@ -123,11 +135,15 @@ class OriginalsCache:
         with self._lock:
             error = self._errors.get(key)
             transfer = self._transfer if self._transfer and self._transfer.key == key else None
-            queued = any(_key(item) == key for item in self._queue + self._selection_queue)
+            queued = any(
+                _key(item) == key for item in self._queue + self._selection_queue + self._later
+            )
+            head = self._head()
+            chosen = {_key(item) for item in self._selection_queue}
         result = {
             "asset_id": record["id"], "path": None, "error": None,
             "bytes_done": 0, "bytes_total": record["size_bytes"],
-            "bytes_per_second": None, "retrying": False,
+            "bytes_per_second": None, "retrying": False, "waiting_for": None,
         }
         if self._is_complete(path, record):
             return {**result, "status": "ready", "path": str(path),
@@ -138,6 +154,8 @@ class OriginalsCache:
         if transfer is not None:
             return {**result, "status": "downloading", **transfer.progress()}
         result["bytes_done"] = _Partial(path, record["size_bytes"]).bytes_done()
+        if queued and head is not None and _key(head) != key:
+            result["waiting_for"] = "selection" if _key(head) in chosen else "photo"
         return {**result, "status": "queued" if queued else "missing"}
 
     def _check_running(self) -> None:
@@ -162,7 +180,7 @@ class OriginalsCache:
             self._worker.start()
 
     def _head(self) -> dict[str, Any] | None:
-        return next(iter(self._queue or self._selection_queue), None)
+        return next(iter(self._queue or self._selection_queue or self._later), None)
 
     def _path(self, record: dict[str, Any]) -> Path:
         name = str(record["name"])
@@ -202,6 +220,7 @@ class OriginalsCache:
                 asked = key in self._wanted or any(_key(r) == key for r in self._selection)
                 self._queue = [item for item in self._queue if _key(item) != key]
                 self._selection_queue = [r for r in self._selection_queue if _key(r) != key]
+                self._later = [item for item in self._later if _key(item) != key]
                 if error is not None and asked:
                     self._errors[key] = error
 
@@ -234,7 +253,7 @@ class OriginalsCache:
                     opened.append(self.open_source(record))
                     return
                 except Exception as error:
-                    wait = next(waits, None) if _is_temporary(error) else None
+                    wait = next(waits, None) if is_temporary(error) else None
                     if wait is None or not transfer.pause(wait):
                         opened.append(error)
                         return
@@ -474,7 +493,7 @@ def _copy_chunk(
                         "The original did not download completely. Try again"
                     )
             except Exception as error:
-                if not _is_temporary(error):
+                if not is_temporary(error):
                     raise
                 if done > before:
                     waits, total = iter(RETRY_WAITS), transfer.done
@@ -508,7 +527,7 @@ def _pieces(source: Any, start: int, length: int) -> Iterator[bytes]:
         yield source.read_range(start, length)
 
 
-def _is_temporary(error: Exception) -> bool:
+def is_temporary(error: Exception) -> bool:
     if isinstance(error, FileNotFoundError | PermissionError):
         return False
     return isinstance(error, CloudUnavailableError | OSError | HTTPException)

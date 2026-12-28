@@ -21,6 +21,8 @@ struct PhotoCommands: View {
         }.disabled(unavailable)
         Toggle("Auto-advance After Rating or Flagging  (A)", isOn: $model.advancesAfterGrading)
         Divider()
+        Button(model.downloadSelectionTitle) { model.downloadSelection() }
+            .disabled(!model.canDownloadSelection || model.selectedRAWFilesAreLocal || model.showingSequences)
         Button("Move to Trash…") { model.requestTrashSelection() }.disabled(!model.canTrashSelection || model.showingSequences)
     }
 }

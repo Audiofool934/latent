@@ -39,7 +39,8 @@ A DxO export is archived beside the RAW it came from; one without its RAW in the
 Other JPEGs stay separate photos, including photos in time-lapse folders.
 
 Folders on a CloudDrive mount are read through CloudDrive's API, not through the mount.
-A camera RAW reads only its header and embedded preview, in exact byte ranges.
+A camera RAW reads only its header and embedded preview, in exact byte ranges, for two photos at a time.
+A photo that the drive refuses for the moment is tried once more after the others.
 A JPEG reads its EXIF header (64 KiB, expanding to at most 512 KiB) and CloudDrive's display-ready preview (at most 4 MiB).
 If CloudDrive offers no preview, that photo fails with an explicit message and can be retried; it never falls back to downloading the original.
 HEIF, PNG and TIFF files are still read in full.

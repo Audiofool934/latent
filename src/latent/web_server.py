@@ -1075,12 +1075,15 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
 
     def _request_originals(self, payload: dict[str, Any]) -> None:
         fields = {"asset_ids", "expected_data_id"}
-        _validate_json_keys(payload, allowed=fields, required=fields)
+        _validate_json_keys(payload, allowed=fields | {"urgent"}, required=fields)
+        urgent = payload.get("urgent", False)
+        if not isinstance(urgent, bool):
+            raise ValueError("urgent must be true or false")
         self._validate_workspace_identity(payload)
         ids = _optional_ids(payload, maximum=4)
         # No photo at all stops the current copy, whose finished part stays for later.
         records = self._selected_records(payload) if ids else []
-        self.server.pictures.request(records)
+        self.server.pictures.request(records, urgent=urgent)
         self._send_originals(records)
 
     def _download_selection(self, payload: dict[str, Any]) -> None:

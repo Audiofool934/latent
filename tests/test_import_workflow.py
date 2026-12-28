@@ -1192,3 +1192,60 @@ def test_cloud_folder_previews_read_only_bounded_ranges_for_non_arw_raws(tmp_pat
             assert sum(size for _, size in file_reads) <= 512 * 1024 < (day / name).stat().st_size
     finally:
         manager.close()
+
+
+def test_a_cloud_import_reads_two_small_previews_at_a_time_and_asks_again(tmp_path, monkeypatch):
+    from cloud_drive import FakeCloudDrive
+
+    from latent.errors import CloudUnavailableError
+    from latent.models import PreviewLocation, ProbeResult
+    from latent.provider import CloudDriveRangeSource
+
+    small, full = jpeg_bytes((1616, 1080)), jpeg_bytes((2400, 1600)) + b"\0" * 3_000_000
+    offset = 200_000
+    raw = b"\0" * offset + small + full + b"\0" * 1_000_000
+    metadata = {
+        "DateTimeOriginal": "2026:08:29 16:05:00", "Model": "ILCE-7RM5", "Orientation": 1,
+        "PreviewImageStart": offset, "PreviewImageLength": len(small),
+    }
+    monkeypatch.setattr(
+        "latent.preview.ExifToolProbe.probe",
+        lambda *_: ProbeResult(
+            PreviewLocation("JpgFromRaw", offset + len(small), len(full)), dict(metadata)
+        ),
+    )
+    folder = (tmp_path / "CloudDrive" / "Photography").resolve()
+    folder.mkdir(parents=True)
+    cloud = {
+        "mount_point": str(folder.parent), "source_root": "/aDrive",
+        "remote_path": "/aDrive/Photography", "remote_id": "folder-1",
+    }
+    monkeypatch.setattr(
+        "latent.locations._cloud_folder_identity",
+        lambda path: dict(cloud) if path == folder else None,
+    )
+    monkeypatch.setattr("latent.provider._load_device_token", lambda _path: "token")
+    monkeypatch.setattr("latent.provider._BUSY_WAITS", ())
+    with FakeCloudDrive({}) as drive:
+        for number in range(6):
+            (folder / f"DSC0000{number}.ARW").write_bytes(raw)
+            drive.files[f"/aDrive/Photography/DSC0000{number}.ARW"] = raw
+        drive.link_wait = 0.2
+        refused = []
+
+        def source(path):
+            if path.endswith("DSC00003.ARW") and not refused:
+                refused.append(path)
+                raise CloudUnavailableError("busy")
+            return CloudDriveRangeSource(path, endpoint=drive.endpoint)
+
+        monkeypatch.setattr("latent.filesystem.CloudDriveRangeSource", source)
+        manager = ImportManager(LocationsStore(tmp_path / "workspace", tmp_path / "state"))
+        try:
+            ready = action(manager, prepared(manager, [str(folder)]), "start")
+            assert (ready["preview_ready"], ready["preview_failed"]) == (6, 0), ready["failures"]
+        finally:
+            manager.close()
+        assert refused and drive.peak_connections <= 4  # The stand-in ends a connection late.
+        # The full-size picture stays in the cloud until somebody looks at the photo.
+        assert drive.sent <= 6 * 512 * 1024

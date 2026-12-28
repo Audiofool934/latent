@@ -85,6 +85,8 @@ struct PhotoPreview: View {
         .onChange(of: actualFactor, initial: true) { _, factor in
             model.previewActualFactor = factor ?? PreviewZoom.smallPhoto
         }
+        // Viewing a photo can bring its RAW file to this Mac, which the photo menu then says.
+        .onChange(of: loader.full == .ready) { _, ready in if ready { model.rawFilesArrived += 1 } }
         .onDisappear { model.fullPictures.close() }
     }
 
@@ -105,11 +107,8 @@ struct PhotoPreview: View {
     /// One line at a time: what is on its way, or what went wrong.
     @ViewBuilder private var progress: some View {
         switch (loader.full, loader.sharpening) {
-        case (.downloading(let done, let total, let retrying), _):
-            busy(retrying ? "Connection lost, trying again…"
-                 : done == 0 ? "Waiting for full resolution · \(PhotoFormatting.bytes(total))"
-                 : "Downloading full resolution · \(PhotoFormatting.bytes(done)) of \(PhotoFormatting.bytes(total))",
-                 identifier: "full-resolution-loading")
+        case (.downloading(let original), _):
+            busy(DownloadText.line(original), identifier: "full-resolution-loading")
         case (.failed(let message), _) where model.previewZoom != .fit:
             problem("No full resolution", message, identifier: "full-resolution-failed")
         case (.ready, _): EmptyView()

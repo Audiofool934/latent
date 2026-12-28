@@ -90,6 +90,8 @@ class CloudFolderRangeSource:
     CloudDrive's display-ready preview, so a preview never needs the whole original.
     """
 
+    remote = True  # Every byte is a download.
+
     def __init__(self, source: dict, asset: RemoteAsset) -> None:
         relative = PurePosixPath(asset.remote_path).relative_to(source["logical_root"])
         self.cloud = CloudDriveRangeSource(

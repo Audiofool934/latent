@@ -31,6 +31,8 @@ from .storage import CacheManager, StateStore, utc_now
 KIB = 1024
 MIB = 1024**2
 _JPEG_SOI = b"\xff\xd8"
+# The smallest picture in a RAW file that still serves as its large preview.
+MINIMUM_QUICK_PREVIEW = 1600
 _RAF_MAGIC = b"FUJIFILMCCD-RAW "
 _CR3_PRVW_UUID = bytes.fromhex("eaf42b5e1c984b88b9fbb7dc406e4d16")
 
@@ -337,6 +339,8 @@ class PreviewPipeline:
             display_ready = True
         elif asset.extension in RAW_PHOTO_EXTENSIONS:
             prefix, probe_result = self._read_probe_prefix(source)
+            if getattr(source, "remote", False):
+                probe_result = _quick_preview(prefix, probe_result)
         elif asset.extension in HEIF_EXTENSIONS:
             if asset.size_bytes > 128 * MIB:
                 raise ConfigurationError("This image exceeds the 128 MB preview input limit")
@@ -436,6 +440,8 @@ class PreviewPipeline:
             checkpoint()
             if rendered is None:
                 prefix, probe = self._read_probe_prefix(source)
+                if getattr(source, "remote", False):
+                    probe = _quick_preview(prefix, probe)
                 checkpoint()
                 if probe.location.length > self.maximum_preview_bytes:
                     raise PreviewMetadataNotFound(
@@ -475,18 +481,25 @@ class PreviewPipeline:
 
     def _remembered_preview(self, asset_id: int, source: RangeSource) -> RenderedVariants | None:
         details = self.store.probe_details(asset_id)
-        offset = _positive_int(details.get("preview_offset"), allow_zero=False)
-        length = _positive_int(details.get("preview_length"), allow_zero=False)
-        if (offset is None or length is None or length > self.maximum_preview_bytes
-                or offset + length > source.asset.size_bytes):
-            return None
-        data = source.read_range(offset, length)
-        if not data.startswith(_JPEG_SOI):
-            return None
-        try:
-            return render_variants(data, self.store.asset_metadata(asset_id))
-        except PreviewDecodeError:
-            return None
+        metadata = self.store.asset_metadata(asset_id)
+        places = [(details.get("preview_offset"), details.get("preview_length"), 0)]
+        if getattr(source, "remote", False):
+            places.insert(0, (metadata.get("PreviewImageStart"),
+                              metadata.get("PreviewImageLength"), MINIMUM_QUICK_PREVIEW))
+        for start, size, minimum in places:
+            offset = _positive_int(start, allow_zero=False)
+            length = _positive_int(size, allow_zero=False)
+            if (offset is None or length is None or length > self.maximum_preview_bytes
+                    or offset + length > source.asset.size_bytes):
+                continue
+            data = source.read_range(offset, length)
+            if not data.startswith(_JPEG_SOI) or _long_side(data) < minimum:
+                continue
+            try:
+                return render_variants(data, metadata)
+            except PreviewDecodeError:
+                continue
+        return None
 
     @staticmethod
     def _read_complete_original(source: RangeSource, *, label: str = "image") -> bytes:
@@ -551,6 +564,28 @@ class PreviewPipeline:
             remainder = source.read_range(len(prefix), preview_end - len(prefix))
             return available + remainder
         return source.read_range(location.offset, location.length)
+
+
+def _long_side(jpeg: bytes) -> int:
+    """The size from the header of a JPEG, whose end can be missing."""
+    try:
+        with Image.open(io.BytesIO(jpeg)) as image:
+            return max(image.size)
+    except (UnidentifiedImageError, OSError, ValueError):
+        return 0
+
+
+def _quick_preview(prefix: bytes, probe: ProbeResult) -> ProbeResult:
+    """Choose the camera's screen-sized picture over its full-size one for a RAW on a cloud drive.
+
+    The full-size picture is 7 to 13 MB, and the viewer downloads it separately when it is needed.
+    """
+    offset = _positive_int(probe.metadata.get("PreviewImageStart"), allow_zero=False)
+    length = _positive_int(probe.metadata.get("PreviewImageLength"), allow_zero=False)
+    if (offset is None or length is None or length >= probe.location.length
+            or _long_side(prefix[offset:]) < MINIMUM_QUICK_PREVIEW):
+        return probe
+    return ProbeResult(PreviewLocation("PreviewImage", offset, length), probe.metadata)
 
 
 def _image_metadata(image: Image.Image) -> dict[str, Any]:

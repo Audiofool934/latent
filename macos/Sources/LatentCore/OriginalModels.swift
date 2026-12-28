@@ -13,13 +13,23 @@ public struct LocalOriginal: Decodable, Equatable, Sendable {
     public let bytesTotal: Int64
     public let bytesPerSecond: Int64?
     public let retrying: Bool?
+    /// What this download waits for, while it is queued behind another one.
+    public let waitingFor: DownloadQueue?
+    /// The original itself is on this Mac, and not only the picture inside it.
+    public let originalIsLocal: Bool?
     /// The camera's own full-size picture, which opens faster than the RAW data.
     public let embedded: PictureFile.Embedded?
+
+    /// It takes seconds to download, also on a slow drive. The service uses the same limit.
+    public var isSmall: Bool { embedded != nil || bytesTotal <= 16 * 1024 * 1024 }
 
     public var file: PictureFile? {
         status == .ready ? path.map { PictureFile(url: URL(fileURLWithPath: $0), embedded: embedded) } : nil
     }
 }
+
+/// The service copies one file at a time, so a download can wait for one of these.
+public enum DownloadQueue: String, Decodable, Sendable { case photo, selection }
 
 struct CloudPreviews: Decodable, Sendable { let previews: [CloudPreview] }
 
@@ -43,4 +53,7 @@ public struct OriginalsDownload: Decodable, Equatable, Sendable {
     public let bytesDone: Int64
     public let bytesTotal: Int64
     public let error: String?
+    public let bytesPerSecond: Int64?
+    public let retrying: Bool?
+    public let waitingFor: DownloadQueue?
 }

@@ -16,7 +16,7 @@ import Observation
         case idle
         /// It is on a cloud drive, and nothing asked for it yet.
         case waiting(bytes: Int64)
-        case downloading(done: Int64, total: Int64, retrying: Bool)
+        case downloading(LocalOriginal)
         case decoding
         case ready
         case failed(String)
@@ -30,7 +30,7 @@ import Observation
         /// Paging quickly past a photo does not decode it. Shorter, because it costs no download.
         var decode = Duration.milliseconds(50)
         var poll = Duration.milliseconds(200)
-        /// Staying on a photo this long is worth the download of the camera's full-size picture.
+        /// Staying on a photo this long is worth a small download, such as the camera's full-size picture.
         var shortDwell = Duration.milliseconds(500)
         /// Staying on a photo this long is worth the download of a whole original.
         var dwell = Duration.seconds(3)
@@ -193,15 +193,15 @@ import Observation
             // The next photos follow, so that a series on a cloud drive pages like one on this Mac.
             // A whole original of a photo that nobody looks at yet is worth it only while judging focus.
             let wanted = states.filter {
-                $0.file == nil && (request.isUrgent || $0.assetId == photo.id || $0.embedded != nil)
+                $0.file == nil && (request.isUrgent || $0.assetId == photo.id || $0.isSmall)
             }
             guard !wanted.isEmpty else { return }
             if !request.isUrgent {
                 if own.file == nil { full = .waiting(bytes: own.bytesTotal) }
-                let needsWholeFile = own.file == nil && own.embedded == nil
-                try await Task.sleep(until: start + (needsWholeFile ? timing.dwell : timing.shortDwell))
+                let isLarge = own.file == nil && !own.isSmall
+                try await Task.sleep(until: start + (isLarge ? timing.dwell : timing.shortDwell))
             }
-            states = try await client.requestOriginals(wanted.map(\.assetId), dataID: dataID)
+            states = try await client.requestOriginals(wanted.map(\.assetId), dataID: dataID, urgent: request.isUrgent)
             try await follow(photo, neighbors: neighbors, states: states, client: client, request: request)
         } catch {
             guard !Task.isCancelled, picture == nil || photoID != photo.id else { return }
@@ -222,7 +222,7 @@ import Observation
                     try await decode(photo, file: file, view: request.view)
                 case .failed: throw LibraryError.server(own.error ?? "The full resolution could not be downloaded.")
                 case .missing, .queued, .downloading:
-                    full = .downloading(done: own.bytesDone, total: own.bytesTotal, retrying: own.retrying ?? false)
+                    full = .downloading(own)
                 }
             }
             if full == .ready { await decodeAhead(neighbors, states: states, view: request.view) }

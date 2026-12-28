@@ -88,8 +88,8 @@ struct PhotoReviewBar: View {
                 }
                 Button("Curator notes…") { model.openCurator() }
                     .disabled(!single || !model.service.isConnected)
-                Button("Download RAW to this Mac") { model.downloadSelection() }
-                    .disabled(!model.canDownloadSelection)
+                Button(model.downloadSelectionTitle) { model.downloadSelection() }
+                    .disabled(!model.canDownloadSelection || model.selectedRAWFilesAreLocal)
                 Button("Copy source path") {
                     guard let photo else { return }
                     NSPasteboard.general.clearContents()
@@ -117,6 +117,10 @@ struct PhotoReviewBar: View {
         .padding(.horizontal, 13).frame(height: 56)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         .disabled(!model.service.isConnected || photo == nil)
+        .task(id: [model.rawFilesArrived] + model.selectedRAWPhotos.map(\.id)) {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            await model.checkSelectedRAWFiles()
+        }
         .onDisappear { model.showingPhotoCaption = false }
         .onChange(of: compact) { _, compact in if !compact { model.showingPhotoCaption = false } }
         .accessibilityElement(children: .contain).accessibilityIdentifier("photo-review-bar")

@@ -74,6 +74,8 @@ class RangeSource(Protocol):
 class CloudDriveRangeSource:
     """Reads exact HTTP ranges through CloudDrive without touching the mount."""
 
+    remote = True  # Every byte is a download.
+
     def __init__(
         self,
         remote_path: str,

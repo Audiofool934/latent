@@ -184,3 +184,53 @@ def test_closing_does_not_wait_for_the_cloud(library: Library) -> None:
     library.fetcher.close()
     assert not any(isinstance(t, threading.Thread) and t.is_alive()
                    for t in library.fetcher._workers)
+
+
+def add_with_two_pictures(library: Library, name: str, small: bytes) -> int:
+    """A RAW as the A7R V writes it: a screen-sized picture, then a full-size one."""
+    full = jpeg_bytes((2400, 1600), "gold") + b"\0" * 2_000_000
+    data = b"\0" * OFFSET + small + full + b"\0" * 1_000_000
+    identifier = library.add(name, data)
+    with StateStore(library.state_dir) as store:
+        store.update_probe(
+            identifier,
+            ProbeResult(
+                PreviewLocation("JpgFromRaw", OFFSET + len(small), len(full)),
+                {"PreviewImageStart": OFFSET, "PreviewImageLength": len(small)},
+            ),
+            width=2400, height=1600,
+        )
+    return identifier
+
+
+def test_a_cloud_raw_uses_its_screen_sized_picture(library: Library) -> None:
+    identifier = add_with_two_pictures(library, "one.ARW", EMBEDDED)
+    library.fetcher.request(library.records(identifier))
+    wait_until(lambda: library.status(identifier)["status"] == "ready")
+    assert library.drive.ranges == [("/archive/one.ARW", OFFSET, len(EMBEDDED))]
+    # A picture that is too small for the viewer does not count.
+    tiny = jpeg_bytes((640, 427))
+    identifier = add_with_two_pictures(library, "two.ARW", tiny)
+    library.fetcher.request(library.records(identifier))
+    wait_until(lambda: library.status(identifier)["status"] == "ready")
+    with StateStore(library.state_dir) as store:
+        assert store.get_cache_row(identifier, "preview")["width"] == 2400
+
+
+def test_a_refused_preview_is_tried_again_without_an_error(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("latent.previews.RETRY_WAITS", (0.2, 0.2))
+    busy, fine = library.add("busy.ARW", RAW), library.add("fine.ARW", RAW)
+    library.drive.connection_limit = 0
+    library.fetcher.request(library.records(busy, fine))
+    wait_until(lambda: busy in library.fetcher._failures)
+    assert library.status(busy) == {"status": "loading", "error": None}
+    library.drive.connection_limit = 100
+    wait_until(lambda: library.status(busy)["status"] == "ready")
+    wait_until(lambda: library.status(fine)["status"] == "ready")
+    # A drive that keeps refusing is reported in the end.
+    again = library.add("again.ARW", RAW)
+    library.drive.connection_limit = 0
+    library.fetcher.request(library.records(again))
+    wait_until(lambda: library.status(again)["status"] == "failed")
