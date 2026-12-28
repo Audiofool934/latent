@@ -44,6 +44,7 @@ struct LibraryView: View {
                         Button("Import details") { model.openImports() }
                     }.padding(.horizontal, 24).padding(.vertical, 8)
                 }
+                OriginalsDownloadBar(download: model.originalsDownload)
                 if model.showingSequences {
                     SequenceOverview(model: model)
                 } else {

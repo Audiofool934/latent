@@ -94,6 +94,8 @@ struct PhotoReviewBar: View {
                 }
                 Button("Curator notes…") { model.openCurator() }
                     .disabled(!single || !model.service.isConnected)
+                Button("Download RAW to this Mac") { model.downloadSelection() }
+                    .disabled(!model.canDownloadSelection)
                 Button("Copy source path") {
                     guard let photo else { return }
                     NSPasteboard.general.clearContents()

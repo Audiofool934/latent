@@ -10,16 +10,21 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .errors import ConfigurationError, PreviewDecodeError, PreviewMetadataNotFound
+from .errors import (
+    ConfigurationError,
+    LatentError,
+    PreviewDecodeError,
+    PreviewMetadataNotFound,
+)
 from .formats import HEIF_EXTENSIONS, JPEG_EXTENSIONS, PHOTO_EXTENSIONS, RAW_PHOTO_EXTENSIONS
-from .models import PipelineResult, PreviewLocation, ProbeResult
+from .models import CacheEntry, PipelineResult, PreviewLocation, ProbeResult
 from .provider import RangeSource
 from .storage import CacheManager, StateStore, utc_now
 
@@ -413,6 +418,75 @@ class PreviewPipeline:
         )
         self.store.record_fetch(result, started_at)
         return result
+
+    def restore_preview(
+        self, asset_id: int, fingerprint: str, source: RangeSource, *,
+        checkpoint: Callable[[], None] = lambda: None,
+    ) -> CacheEntry:
+        """Fetch only the large preview of a cataloged photo, in as few reads as possible.
+
+        The catalog remembers where a RAW keeps its preview, so one exact range is enough.
+        """
+        if cached := self.cache.get(asset_id, "preview", fingerprint):
+            return cached
+        asset = source.asset
+        rendered = None
+        if asset.extension in RAW_PHOTO_EXTENSIONS:
+            rendered = self._remembered_preview(asset_id, source)
+            checkpoint()
+            if rendered is None:
+                prefix, probe = self._read_probe_prefix(source)
+                checkpoint()
+                if probe.location.length > self.maximum_preview_bytes:
+                    raise PreviewMetadataNotFound(
+                        "embedded preview exceeds the configured bounded-download limit"
+                    )
+                embedded = self._read_preview(source, prefix, probe.location)
+                rendered = render_variants(embedded, probe.metadata)
+        elif hasattr(source, "read_preview"):
+            try:
+                body = source.read_preview(min(self.maximum_preview_bytes, 4 * MIB))
+                rendered = render_variants(body, {})
+            except (LatentError, OSError):
+                if asset.extension in JPEG_EXTENSIONS:
+                    raise
+            checkpoint()
+            # A provider can offer a thumbnail that is no sharper than the contact image.
+            if (rendered and asset.extension not in JPEG_EXTENSIONS
+                    and max(rendered.preview.width, rendered.preview.height) <= 512):
+                rendered = None
+        if rendered is None:
+            limit_mib = 256 if asset.extension == "png" else 128
+            if asset.size_bytes > limit_mib * MIB:
+                raise ConfigurationError(
+                    f"This image exceeds the {limit_mib} MB preview input limit"
+                )
+            original = self._read_complete_original(source)
+            checkpoint()
+            if asset.extension in HEIF_EXTENSIONS:
+                original, _ = decode_heif(original, asset.extension)
+            rendered = render_variants(original, {})
+        entry, _ = self.cache.put(
+            asset_id=asset_id, variant="preview", fingerprint=fingerprint,
+            data=rendered.preview.data, width=rendered.preview.width,
+            height=rendered.preview.height,
+        )
+        return entry
+
+    def _remembered_preview(self, asset_id: int, source: RangeSource) -> RenderedVariants | None:
+        details = self.store.probe_details(asset_id)
+        offset = _positive_int(details.get("preview_offset"), allow_zero=False)
+        length = _positive_int(details.get("preview_length"), allow_zero=False)
+        if (offset is None or length is None or length > self.maximum_preview_bytes
+                or offset + length > source.asset.size_bytes):
+            return None
+        data = source.read_range(offset, length)
+        if not data.startswith(_JPEG_SOI):
+            return None
+        try:
+            return render_variants(data, self.store.asset_metadata(asset_id))
+        except PreviewDecodeError:
+            return None
 
     @staticmethod
     def _read_complete_original(source: RangeSource, *, label: str = "image") -> bytes:

@@ -310,6 +310,12 @@ class StateStore:
         ).fetchone()
         return dict(row) if row is not None else {}
 
+    def asset_metadata(self, asset_id: int) -> dict[str, Any]:
+        row = self.connection.execute(
+            "SELECT exif_json FROM assets WHERE id=?", (asset_id,)
+        ).fetchone()
+        return json.loads(row["exif_json"]) if row is not None and row["exif_json"] else {}
+
     def get_cache_row(self, asset_id: int, variant: str) -> sqlite3.Row | None:
         return self.connection.execute(
             "SELECT * FROM cache_entries WHERE asset_id=? AND variant=?",

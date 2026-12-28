@@ -113,6 +113,11 @@ final class LibraryModel {
     var showingPhotoInfo = false {
         didSet { preferences.set(showingPhotoInfo, forKey: "showingPhotoInfo") }
     }
+    /// Downloads the RAW file of a cloud photo that stays on screen, so Develop opens sooner.
+    var fetchesViewedOriginals: Bool {
+        didSet { preferences.set(fetchesViewedOriginals, forKey: "fetchesViewedOriginals") }
+    }
+    let originalsDownload: OriginalsDownloadModel
     var photoInfoPositionReset = UUID()
     var showingPhotoCaption = false
     var previewPagingError: String?
@@ -172,6 +177,8 @@ final class LibraryModel {
         annotationQueue = AnnotationQueue(client: client, service: connection, store: annotationStore)
         self.preferences = preferences
         develop = DevelopModel(client: client, preferences: preferences)
+        originalsDownload = OriginalsDownloadModel(client: client)
+        fetchesViewedOriginals = preferences.object(forKey: "fetchesViewedOriginals") as? Bool ?? true
         showingPhotoInfo = preferences.bool(forKey: "showingPhotoInfo")
         searchOrder = preferences.string(forKey: "searchOrder").flatMap(PhotoSearchOrder.init(rawValue:))
             ?? (preferences.bool(forKey: "moreVariety") ? .variety : .closest)
@@ -181,6 +188,7 @@ final class LibraryModel {
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
         }
         develop.notify = { [weak self] in self?.showNotice($0) }
+        originalsDownload.notify = { [weak self] in self?.showNotice($0) }
         develop.didSave = { [weak self] id, developed in
             guard let self, let index = photos.firstIndex(where: { $0.id == id }),
                   (photos[index].developed ?? false) != developed else { return }
@@ -1062,6 +1070,18 @@ final class LibraryModel {
         if let group = photo.timelapse { openTimelapse(group.id); return }
         selectPhoto(photo.id)
         previewPhoto = photo
+    }
+
+    var selectedRAWPhotos: [Photo] { selectedPhotos.filter(\.isRAW) }
+
+    var canDownloadSelection: Bool {
+        service.isConnected && (1...OriginalsDownloadModel.maximum).contains(selectedRAWPhotos.count)
+    }
+
+    /// Copies the selected RAW files from the cloud to this Mac before the user needs them.
+    func downloadSelection() {
+        guard canDownloadSelection, let dataID = service.identity?.dataId else { return }
+        originalsDownload.start(selectedRAWPhotos.map(\.id), dataID: dataID)
     }
 
     func togglePreview() {

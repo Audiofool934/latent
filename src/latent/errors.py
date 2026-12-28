@@ -9,6 +9,10 @@ class ConfigurationError(LatentError):
     """Raised when a required local configuration value is unavailable."""
 
 
+class CloudUnavailableError(ConfigurationError):
+    """CloudDrive or its provider did not answer in time; the same request can succeed later."""
+
+
 class EmbeddingServiceError(ConfigurationError):
     """An API failure that must leave unfinished embedding jobs recoverable."""
 

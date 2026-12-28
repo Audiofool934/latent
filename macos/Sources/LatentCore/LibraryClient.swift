@@ -36,6 +36,11 @@ private struct DevelopBody<Recipe: Encodable & Sendable>: Encodable, Sendable {
     }
 }
 
+private struct PhotoWorkList: Encodable, Sendable {
+    let asset_ids: [Int]; let expected_data_id: String
+    init(_ ids: [Int], _ dataID: String) { asset_ids = ids; expected_data_id = dataID }
+}
+
 private final class LocalServiceSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -437,9 +442,8 @@ public final class LibraryClient: Sendable {
 
     /// Asks the service to copy originals to this Mac, the photo on screen first.
     public func requestOriginals(_ ids: [Int], dataID: String) async throws -> [LocalOriginal] {
-        struct Body: Encodable, Sendable { let asset_ids: [Int]; let expected_data_id: String }
         let response: LocalOriginals = try await send("api/develop/originals", method: "POST",
-            body: Body(asset_ids: ids, expected_data_id: dataID))
+            body: PhotoWorkList(ids, dataID))
         return response.originals
     }
 
@@ -449,6 +453,26 @@ public final class LibraryClient: Sendable {
         ])
         return response.originals
     }
+
+    /// Asks for the large previews of the photo on screen and its neighbors, in that order.
+    public func requestPreviews(_ ids: [Int], dataID: String) async throws -> [CloudPreview] {
+        let response: CloudPreviews = try await send("api/previews", method: "POST", body: PhotoWorkList(ids, dataID))
+        return response.previews
+    }
+
+    public func previews(_ ids: [Int]) async throws -> [CloudPreview] {
+        let response: CloudPreviews = try await get("api/previews", query: [
+            URLQueryItem(name: "ids", value: ids.map(String.init).joined(separator: ",")),
+        ])
+        return response.previews
+    }
+
+    /// Downloads originals in the background. An empty list stops the download.
+    public func downloadOriginals(_ ids: [Int], dataID: String) async throws -> OriginalsDownload {
+        try await send("api/originals/selection", method: "POST", body: PhotoWorkList(ids, dataID))
+    }
+
+    public func originalsDownload() async throws -> OriginalsDownload { try await get("api/originals/selection") }
 
     public func locations() async throws -> LibraryLocations { try await get("api/locations") }
 

@@ -178,6 +178,31 @@ The View menu exposes the same commands.
 The search field uses AppKit first-responder handling because the initial SwiftUI toolbar implementation did not reliably transfer focus from the gallery.
 Gallery shortcuts leave search and caption text entry, sheets, and Editing controls to their normal keyboard handling.
 
+## Photos on a cloud drive
+
+An original on aDrive or Google Drive stays there until the user needs it.
+Latent reads it through CloudDrive2's API and gets a photo on screen in three steps.
+
+1. The preview shows the 512 px contact image, which is always on this Mac.
+   While paging, the photo before stays for at most 120 ms, so there is no spinner between two photos and an old photo never passes for a new one.
+2. After 140 ms on the same photo, the service fetches the large preview, then those of the next two photos and the previous one.
+   For a RAW file it reads only the camera's embedded preview, whose place in the file is in the catalog.
+   For a JPEG it asks the drive for its own preview.
+   The footer says when a sharper preview is loading, and offers **Try again** when it fails.
+3. The whole RAW file is downloaded only for Develop.
+   View > **Download RAW of Viewed Cloud Photos** also starts it after three seconds on one photo; it is on by default.
+   Photo actions > **Download RAW to this Mac** downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
+
+A RAW download uses two connections and 4 MiB parts, and Develop shows its size, speed, and time left.
+Each finished part is recorded, so a dropped connection, an expired link, or a restart continues instead of starting again.
+The photo on screen takes the connections from background downloads at once.
+A finished copy is compared with the drive's hash before it opens.
+
+Measured through the mounts on 2026-12-27, aDrive needed about 5 seconds before the first byte of a cold file, and a 41 MiB ARW took 17 to 38 seconds.
+Google Drive needed 1.2 to 1.4 seconds before the first byte.
+The API path was tested only against a stand-in drive (`tests/cloud_drive.py`), because an agent cannot read CloudDrive2's token.
+The larger Google Drive preview, which Latent requests by changing the size in the preview link, also needs a check with a real account.
+
 ## Develop view
 
 Press D, or choose **Develop** in the review bar, to edit the selected RAW photo.

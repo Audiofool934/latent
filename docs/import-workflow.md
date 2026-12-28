@@ -63,12 +63,38 @@ DxO exports follow their RAW's date and folder but keep their own names.
 Copies never replace a different existing file.
 Local copies are checked by SHA-256; CloudDrive copies additionally require a matching cloud hash and size before they are marked verified.
 Only one file is copied at a time, and a pending cloud confirmation stops further copying until resumed.
+A larger file gets more time for its confirmation: 90 seconds, and 90 more for every 32 MiB.
+The upload runs in the background, so new photos can be rated and developed from the local originals meanwhile.
 This limits unconfirmed uploads on a Mac with little free disk space.
-The source file is always preserved; this workflow does not delete card contents or clear CloudDrive's cache.
+The source file is always preserved; archiving does not delete card contents or clear CloudDrive's cache.
 
 Each verified archive copy retains its original catalog identity.
 Later scans skip registered copies, and editing can retrieve the verified archive when the original portable drive is offline.
 The recorded archive destination becomes fixed once copying has started.
+
+## Free up space after a cloud archive
+
+Archiving never removes an original.
+When a batch has the status **Cloud archive verified**, **Free up space…** offers to move its local originals to the macOS Trash.
+It runs only after a confirmation that names the number of files and their size.
+
+For each photo, Latent checks three things immediately before the move:
+
+- the local file still has the hashes that were archived;
+- the cloud copy still has the same size and hash;
+- no DOP or XMP file was added beside it since the import.
+
+A photo and its companion files leave together, or all of them stay.
+The batch lists the files that stay and the reason.
+When CloudDrive2 does not answer, nothing more is moved.
+
+The photo keeps its catalog identity, so its ratings, captions, Sequences, and develop settings stay attached.
+From then on, Latent reads it from the cloud copy.
+The space is free only after the user empties the Trash.
+A batch archived to a disk does not offer this action.
+
+A folder on a camera card is not copied to this Mac by the import itself.
+Copy the card to a local folder first when the card must be free before the upload ends.
 
 ## Explicit photo embeddings
 

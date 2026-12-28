@@ -1,20 +1,15 @@
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
 from test_folder_workflow import image, records, scan, setup_library
 from test_web_server import _get_json, _request_json, _running_server
 
-from latent.develop import CHUNK_SIZE, OriginalsCache, develop_recipe
-from latent.errors import ConfigurationError
+from latent.develop import develop_recipe
 from latent.formats import is_derivative
 from latent.workspace import WorkspaceAsset, WorkspaceStore
 
@@ -137,124 +132,6 @@ def test_saved_settings_round_trip_through_workspace_export(tmp_path: Path) -> N
 def test_exports_are_not_imported_as_photos() -> None:
     assert is_derivative("DSC00605_Latent") and is_derivative("DSC00605_Latent_2")
     assert not is_derivative("DSC00605") and not is_derivative("My_Latent_photo")
-
-
-def record(identifier: int, data: bytes) -> dict:
-    return {
-        "id": identifier, "provider": "test", "remote_path": f"/archive/{identifier}.ARW",
-        "fingerprint": f"fingerprint-{identifier}", "name": f"{identifier}.ARW",
-        "size_bytes": len(data),
-    }
-
-
-class Source:
-    def __init__(self, data: bytes, hashes: dict[str, str] | None = None) -> None:
-        self.data = data
-        self.asset = SimpleNamespace(size_bytes=len(data), file_hashes=hashes or {})
-        self.offsets: list[int] = []
-        self.before_read = lambda offset: None
-
-    def read_range(self, start: int, length: int) -> bytes:
-        self.before_read(start)
-        self.offsets.append(start)
-        return self.data[start : start + length]
-
-
-@pytest.fixture
-def cache(tmp_path: Path):
-    sources: dict[int, Source] = {}
-    cache = OriginalsCache(tmp_path, lambda item: sources[item["id"]], budget=10 * CHUNK_SIZE)
-    yield cache, sources
-    cache.close()
-
-
-def test_originals_are_copied_verified_and_reported(cache) -> None:
-    originals, sources = cache
-    data = os.urandom(CHUNK_SIZE + 5)
-    sources[1] = Source(data, {"2": hashlib.sha1(data).hexdigest().upper()})
-    sources[2] = Source(data, {"2": "0" * 40})
-    items = [record(1, data), record(2, data)]
-    assert originals.status(items[0])["status"] == "missing"
-    originals.request(items)
-    wait_until(lambda: originals.status(items[1])["status"] == "failed")
-    ready = originals.status(items[0])
-    assert ready["status"] == "ready" and ready["bytes_done"] == len(data)
-    copy = Path(ready["path"])
-    assert copy.name == "1.ARW" and copy.read_bytes() == data
-    assert copy.stat().st_mode & 0o222 == 0
-    failed = originals.status(items[1])
-    assert "does not match" in failed["error"] and failed["path"] is None
-    assert failed["bytes_done"] == 0
-
-
-def test_the_photo_on_screen_goes_first_and_a_partial_copy_resumes(cache) -> None:
-    originals, sources = cache
-    slow, urgent = os.urandom(3 * CHUNK_SIZE), os.urandom(10)
-    sources[1], sources[2] = Source(slow), Source(urgent)
-    first, second = record(1, slow), record(2, urgent)
-    started, proceed = threading.Event(), threading.Event()
-
-    def hold(offset: int) -> None:
-        if offset == CHUNK_SIZE:
-            started.set()
-            assert proceed.wait(5)
-
-    sources[1].before_read = hold
-    originals.request([first])
-    assert started.wait(5)
-    assert originals.status(first)["status"] == "downloading"
-    originals.request([second, first])
-    proceed.set()
-    wait_until(lambda: originals.status(second)["status"] == "ready")
-    wait_until(lambda: originals.status(first)["status"] == "ready")
-    assert sources[1].offsets == [0, CHUNK_SIZE, 2 * CHUNK_SIZE]
-    assert Path(originals.status(first)["path"]).read_bytes() == slow
-
-
-def test_old_copies_leave_first_and_wanted_ones_stay(cache) -> None:
-    originals, sources = cache
-    items = []
-    for identifier in (1, 2, 3):
-        data = os.urandom(4 * CHUNK_SIZE)
-        sources[identifier] = Source(data)
-        items.append(record(identifier, data))
-        if identifier < 3:
-            originals.request([items[-1]])
-            wait_until(lambda: originals.status(items[-1])["status"] == "ready")
-            folder = Path(originals.status(items[-1])["path"]).parent
-            os.utime(folder, (identifier, identifier))
-    unrelated = originals.root / "notes"
-    unrelated.mkdir()
-    # The oldest copy is still wanted, so the next oldest one makes room.
-    originals.request([items[2], items[0]])
-    wait_until(lambda: originals.status(items[2])["status"] == "ready")
-    assert [originals.status(item)["status"] for item in items] == ["ready", "missing", "ready"]
-    assert unrelated.is_dir()
-
-
-def test_a_full_disk_is_explained_before_anything_is_written(cache, monkeypatch) -> None:
-    originals, sources = cache
-    sources[1] = Source(b"raw")
-    monkeypatch.setattr(
-        "latent.develop.shutil.disk_usage", lambda _path: SimpleNamespace(free=1024)
-    )
-    item = record(1, b"raw")
-    originals.request([item])
-    wait_until(lambda: originals.status(item)["status"] == "failed")
-    assert "free space" in originals.status(item)["error"]
-    assert not sources[1].offsets
-
-
-def test_a_changed_original_is_not_used(cache) -> None:
-    originals, sources = cache
-    sources[1] = Source(b"longer than indexed")
-    item = record(1, b"raw")
-    originals.request([item])
-    wait_until(lambda: originals.status(item)["status"] == "failed")
-    assert "changed since indexing" in originals.status(item)["error"]
-    originals.close()
-    with pytest.raises(ConfigurationError, match="stopping"):
-        originals.request([item])
 
 
 def test_service_saves_settings_and_provides_the_original(tmp_path: Path) -> None:

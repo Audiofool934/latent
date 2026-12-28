@@ -129,7 +129,7 @@ final class DevelopModel {
         case idle
         case unsupported
         case waiting
-        case downloading(done: Int64, total: Int64)
+        case downloading(LocalOriginal)
         case opening
         case ready
         case failed(String)
@@ -279,6 +279,7 @@ final class DevelopModel {
         for (id, session) in sessions where !session.needsSave && id != photo?.id { sessions[id] = nil }
     }
 
+    /// The original's copy on this Mac, downloaded first when it is missing.
     private func original(_ ids: [Int], dataID: String) async throws -> URL {
         var state = try await client.requestOriginals(ids, dataID: dataID).first
         while true {
@@ -286,11 +287,12 @@ final class DevelopModel {
             guard let current = state, current.assetId == ids[0] else { throw LibraryError.invalidResponse }
             if let url = current.fileURL { return url }
             if current.status == .failed { throw LibraryError.server(current.error ?? "The original could not be copied.") }
-            if current.status == .missing { throw LibraryError.server("The copy stopped before it finished.") }
-            phase = current.status == .downloading
-                ? .downloading(done: current.bytesDone, total: current.bytesTotal) : .waiting
+            phase = current.status == .downloading ? .downloading(current) : .waiting
             try await Task.sleep(for: .milliseconds(250))
-            state = try await client.originals([ids[0]]).first
+            // Something else replaced the work list, so this photo asks for its place again.
+            state = current.status == .missing
+                ? try await client.requestOriginals(ids, dataID: dataID).first
+                : try await client.originals([ids[0]]).first
         }
     }
 
