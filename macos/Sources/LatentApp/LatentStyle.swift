@@ -32,11 +32,22 @@ extension View {
 extension View {
     /// Every sidebar row has the same height, and the current one stays readable when the window is inactive.
     func sidebarRow(selected: Bool) -> some View {
-        fontWeight(selected ? .semibold : .regular)
+        labelStyle(SidebarLabelStyle())
+            .fontWeight(selected ? .semibold : .regular)
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .padding(.horizontal, 7)
             .background(selected ? LatentStyle.selection : .clear, in: RoundedRectangle(cornerRadius: LatentStyle.controlRadius))
             .contentShape(Rectangle())
+    }
+}
+
+/// Sets the icon color itself: with the sidebar default, the icons were missing on some launches in an active window.
+private struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 7) {
+            configuration.icon.foregroundStyle(Color.primary.opacity(0.65)).frame(width: 20)
+            configuration.title
+        }
     }
 }
 
