@@ -292,6 +292,8 @@ final class LibraryModel {
                 throw ServiceConnectionError("The library connection changed. Reconnect to load its current contents.")
             }
             summary = libraryResult
+            // Places in another library lead nowhere here.
+            if libraryDataID != startingDataID { backPlaces = []; forwardPlaces = [] }
             libraryDataID = startingDataID
             if let startingDataID {
                 collapseTimelapses = preferences.bool(forKey: "collapseTimelapses.\(startingDataID)")
@@ -478,13 +480,17 @@ final class LibraryModel {
                 revealAfterReload = []
                 if !revealed.isEmpty {
                     select(revealed)
+                } else if let previousPrimary, !available.contains(previousPrimary),
+                          let index = previousOrder.firstIndex(of: previousPrimary) {
+                    // The photo is gone, so its nearest neighbor takes over, within the selection if others remain.
+                    let candidates = surviving.isEmpty ? available : surviving
+                    let next = previousOrder.dropFirst(index + 1).first(where: candidates.contains)
+                        ?? previousOrder.prefix(index).last(where: candidates.contains) ?? result.first?.id
+                    if surviving.isEmpty { selectedID = next } else { setSelection(surviving, primary: next) }
+                    selectionRequest = UUID()
                 } else if !surviving.isEmpty {
                     setSelection(surviving, primary: previousPrimary)
                     if !retainingPhotos { selectionRequest = UUID() }
-                } else if let previousPrimary, let index = previousOrder.firstIndex(of: previousPrimary) {
-                    selectedID = previousOrder.dropFirst(index + 1).first(where: available.contains)
-                        ?? previousOrder.prefix(index).last(where: available.contains) ?? result.first?.id
-                    selectionRequest = UUID()
                 } else {
                     selectedID = result.first?.id
                 }

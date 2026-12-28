@@ -360,6 +360,18 @@ extension SharedLibraryTests {
         try await settle(model)
     }
 
+    @Test func aPhotoThatLeavesTheFilterGivesItsPlaceToTheNextSelectedOne() async throws {
+        let model = try await makeModel()
+        model.showOnly(flag: .unmarked)
+        try await settle(model)
+        model.setSelection([2, 5, 9], primary: 2)
+        try press(model, " ", code: 49)
+        try press(model, "e")
+        try press(model, "q")
+        try await settle(model) { !model.photos.contains { $0.id == 5 } }
+        #expect(model.previewPhoto?.id == 9 && model.selectedIDs == [2, 9] && model.subtitle == "2 of 2 selected photos")
+    }
+
     @Test func closeUpStaysWhilePagingAndEndsWithThePreview() async throws {
         let model = try await makeModel()
         model.selectPhoto(1)
