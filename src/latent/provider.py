@@ -28,6 +28,8 @@ RPC_TIMEOUT_SECONDS = 60.0
 _LINK_SECONDS = 120.0
 _LINK_MARGIN_SECONDS = 30.0
 # A 403 can mean an expired link or too many connections, so it is handled as both, in turn.
+# After a renewal, a 403 in this time means too many connections: a new link has not expired.
+_RENEWED_SECONDS = 60.0
 _LINK_REFUSED = {401, 403, 404, 410}
 _BUSY = {403, 429, 500, 502, 503, 504}
 _BUSY_WAITS = (1.0, 2.0, 4.0)
@@ -66,6 +68,7 @@ class CloudDriveRangeSource:
         self._lock = threading.Lock()
         self._link_lock = threading.Lock()
         self._cached_link: tuple[float, str, dict[str, str]] | None = None
+        self._renewed_at: float | None = None
         metadata_started = time.perf_counter()
         self.asset = self._load_asset()
         self.metadata_elapsed_ms = round((time.perf_counter() - metadata_started) * 1000)
@@ -206,9 +209,8 @@ class CloudDriveRangeSource:
                 return urlopen(request, timeout=self.timeout_seconds)
             except HTTPError as error:
                 error.close()
-                if error.code in _LINK_REFUSED and not renewed:
+                if error.code in _LINK_REFUSED and not renewed and self._renew(url, error.code):
                     renewed = True
-                    self._forget_link(url)
                     continue
                 wait = next(waits, None) if error.code in _BUSY else None
                 if wait is None:
@@ -234,10 +236,20 @@ class CloudDriveRangeSource:
                 )
             return self._cached_link[1], self._cached_link[2]
 
-    def _forget_link(self, url: str) -> None:
+    def _renew(self, url: str, code: int) -> bool:
+        """Drop a refused link. False means that the link is new, so the provider is busy.
+
+        The connections share one link, so they also share the time of its renewal.
+        """
         with self._link_lock:
-            if self._cached_link is not None and self._cached_link[1] == url:
-                self._cached_link = None
+            if self._cached_link is None or self._cached_link[1] != url:
+                return True  # Another connection renewed it already.
+            now = time.monotonic()
+            if (code == 403 and self._renewed_at is not None
+                    and now - self._renewed_at < _RENEWED_SECONDS):
+                return False
+            self._cached_link, self._renewed_at = None, now
+            return True
 
     def _download_info(self):
         from clouddrive2_client.proto import clouddrive_pb2

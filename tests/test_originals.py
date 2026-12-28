@@ -11,7 +11,7 @@ import pytest
 from cloud_drive import FakeCloudDrive
 from test_develop import wait_until
 
-from latent.errors import ConfigurationError
+from latent.errors import CloudUnavailableError, ConfigurationError
 from latent.originals import CHUNK_SIZE, OriginalsCache
 from latent.provider import CloudDriveRangeSource
 from latent.storage import GIB
@@ -197,6 +197,22 @@ def test_a_refused_connection_is_tried_again(cloud, problem: str) -> None:
     cache.request([item])
     assert finished(cache, item) == data
     assert drive.links == 2  # A refused link is renewed once, whatever the reason was.
+
+
+def test_connections_that_are_refused_in_turn_share_one_new_link(monkeypatch) -> None:
+    monkeypatch.setattr("latent.provider._load_device_token", lambda _: "token")
+    monkeypatch.setattr("latent.provider._BUSY_WAITS", (0.0,))
+    data = os.urandom(8)
+    with FakeCloudDrive({"/1.ARW": data}) as drive:
+        source = CloudDriveRangeSource("/1.ARW", endpoint=drive.endpoint)
+        drive.connection_limit = 0
+        for start in (0, 4):
+            with pytest.raises(CloudUnavailableError):
+                source.read_range(start, 4)
+        assert drive.links == 2
+        drive.connection_limit = 1
+        assert source.read_range(0, 8) == data
+        assert drive.links == 2
 
 
 def test_an_offline_cloud_is_reported_and_the_finished_part_is_kept(cloud) -> None:
