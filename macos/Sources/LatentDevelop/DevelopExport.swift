@@ -38,7 +38,7 @@ public enum DevelopExport {
             .workingColorSpace: RawPhoto.workingSpace, .workingFormat: CIFormat.RGBAh.rawValue,
             .cacheIntermediates: false, .memoryTarget: 1024, .name: "Latent export",
         ])
-        let photo = try RawPhoto(url: source, longEdge: 2048, context: context)
+        let photo = try RawPhoto(url: source, longEdge: 2048, context: context, device: device)
         let image = try photo.finished(recipe, covering: 1).settingProperties(metadata(photo.properties))
         let temporary = folder.appendingPathComponent(".latent-\(UUID().uuidString).partial")
         defer { try? FileManager.default.removeItem(at: temporary) }

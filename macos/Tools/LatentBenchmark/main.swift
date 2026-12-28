@@ -45,6 +45,7 @@ import LatentCore
         try await loadImages(Array(photos.prefix(256)), client: client, pipeline: pipeline)
         let stressMs = milliseconds(stressStart.duration(to: .now))
         let imageStatistics = await pipeline.statistics()
+        let previews = try await previewTimes(photos.filter(\.previewAvailable).prefix(60), client: client)
         let similarityStart = ContinuousClock.now
         if let first = photos.first { _ = try await client.similar(to: first.id) }
         let similarityMs = milliseconds(similarityStart.duration(to: .now))
@@ -63,6 +64,8 @@ import LatentCore
             "contactImageStressCount": min(256, photos.count),
             "contactImageStressMs": stressMs,
             "imagePipeline": imageStatistics,
+            "previewSwitchMedianMs": previews.isEmpty ? 0 : previews[previews.count / 2],
+            "previewSwitchP95Ms": previews.isEmpty ? 0 : previews[Int(Double(previews.count - 1) * 0.95)],
             "similarityRequestMs": similarityMs,
             "warmSimilarityRequestMs": warmSimilarityMs,
             "measures": "Real catalog geometry, local cached JPEG fetch/decode and local similarity. Not a frame-rate measurement.",
@@ -73,6 +76,18 @@ import LatentCore
         let data = try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
         FileHandle.standardOutput.write(data)
         FileHandle.standardOutput.write(Data("\n".utf8))
+    }
+
+    /// The wait for each large preview when a person pages through photos one at a time, sorted.
+    static func previewTimes(_ photos: some Sequence<Photo>, client: LibraryClient) async throws -> [Double] {
+        let pipeline = ImagePipeline()
+        var times: [Double] = []
+        for photo in photos {
+            let start = ContinuousClock.now
+            _ = try await pipeline.image(at: client.mediaURL(photo.previewUrl), maximumPixelSize: 2048)
+            times.append(milliseconds(start.duration(to: .now)))
+        }
+        return times.sorted()
     }
 
     static func loadImages(_ photos: [Photo], client: LibraryClient, pipeline: ImagePipeline) async throws {

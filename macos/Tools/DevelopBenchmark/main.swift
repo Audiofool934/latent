@@ -10,6 +10,7 @@ import Synchronization
 /// histogram runs beside it, as it does in the app.
 ///
 ///     LatentDevelopBenchmark <copy-of-a-raw-file> [samples] [label]
+///     LatentDevelopBenchmark --open <copy-of-a-raw-file>...
 @main struct DevelopBenchmark {
     struct Case {
         let name: String
@@ -36,8 +37,13 @@ import Synchronization
 
     @MainActor static func main() async throws {
         let arguments = CommandLine.arguments
+        if arguments.count > 2, arguments[1] == "--open" {
+            try await OpenBenchmark.run(arguments.dropFirst(2).map { URL(fileURLWithPath: $0) })
+            return
+        }
         guard arguments.count > 1 else {
             print("Usage: LatentDevelopBenchmark <copy-of-a-raw-file> [samples] [label]")
+            print("       LatentDevelopBenchmark --open <copy-of-a-raw-file>...")
             exit(2)
         }
         let samples = arguments.count > 2 ? Int(arguments[2]) ?? 200 : 200

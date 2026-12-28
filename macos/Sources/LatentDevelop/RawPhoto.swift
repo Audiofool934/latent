@@ -1,6 +1,7 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import ImageIO
+import Metal
 
 public enum DevelopError: LocalizedError, Sendable, Equatable {
     case graphicsUnavailable
@@ -40,6 +41,7 @@ final class RawPhoto {
     private let asShot: (temperature: Float, tint: Float, sharpness: Float, noise: Float)
     private let kernels: GradingKernels.Set
     private let context: CIContext
+    private let device: any MTLDevice
     private var regions: (key: RawKey, guide: CIImage)?
     private let fit: Level
     private var full: Level?
@@ -51,8 +53,13 @@ final class RawPhoto {
     private final class Level {
         let filter: CIRAWFilter
         var scale: Float
+        /// What the filter is set to.
+        var settings: RawKey?
+        /// What `image` shows.
         var key: RawKey?
         var image: CIImage?
+        /// The pixels of `image` when this photo owns them. Core Image cannot drop these.
+        var kept: (any MTLTexture)?
         init(filter: CIRAWFilter, scale: Float) { self.filter = filter; self.scale = scale }
     }
 
@@ -61,8 +68,9 @@ final class RawPhoto {
         let scale: Float, exposure: Float, temperature: Float, tint: Float, sharpness: Float, noise: Float
     }
 
-    init(url: URL, longEdge: CGFloat, context: CIContext) throws {
+    init(url: URL, longEdge: CGFloat, context: CIContext, device: any MTLDevice) throws {
         self.context = context
+        self.device = device
         kernels = try GradingKernels.shared.get()
         self.url = url
         let filter = try Self.makeFilter(url)
@@ -97,10 +105,7 @@ final class RawPhoto {
     func image(_ recipe: DevelopRecipe, covering scale: CGFloat, cropScale: CGFloat = 0) throws -> CIImage {
         if recipe.crop == nil { close = nil }
         guard scale > CGFloat(fit.scale) * 1.01 else { return try grade(output(fit, recipe), recipe) }
-        if scale <= cropScale * 1.01, cropScale < 0.9 {
-            let level = try close ?? Level(filter: Self.makeFilter(url), scale: 1)
-            level.scale = Float(cropScale)
-            close = level
+        if scale <= cropScale * 1.01, let level = try closeLevel(cropScale: cropScale) {
             return try grade(output(level, recipe), recipe)
         }
         let level = try full ?? Level(filter: Self.makeFilter(url), scale: 1)
@@ -169,18 +174,26 @@ final class RawPhoto {
     }
 
     private func output(_ level: Level, _ recipe: DevelopRecipe) throws -> CIImage {
-        let filter = level.filter
         let key = RawKey(scale: level.scale, exposure: Float(recipe.exposure),
                          temperature: recipe.whiteBalance.map { Float($0.temperature) } ?? asShot.temperature,
                          tint: recipe.whiteBalance.map { Float($0.tint) } ?? asShot.tint,
                          sharpness: recipe.sharpness.map { Float($0 / 100) } ?? asShot.sharpness,
                          noise: recipe.noise.map { Float($0 / 100) } ?? asShot.noise)
         if key == level.key, let image = level.image { return image }
+        let image = try output(level, key)
+        level.key = key
+        level.image = image
+        level.kept = nil
+        return image
+    }
+
+    private func output(_ level: Level, _ key: RawKey) throws -> CIImage {
+        let filter = level.filter
         // Set only what changed. Setting the scale again, even to the same value, makes RAW 9 decode
         // the photo again, which takes seconds. At least one value must change before every read:
         // on macOS 27.0, reading `outputImage` twice at half size or below halves the image each time.
-        let old = level.key
-        level.key = nil
+        let old = level.settings
+        level.settings = nil
         if old?.scale != key.scale { filter.scaleFactor = key.scale }
         if old?.exposure != key.exposure { filter.exposure = key.exposure }
         if old?.temperature != key.temperature { filter.neutralTemperature = key.temperature }
@@ -192,12 +205,76 @@ final class RawPhoto {
         guard abs(extent.width - info.pixelSize.width * CGFloat(level.scale)) < 3 else {
             throw DevelopError.renderFailed("macOS returned the wrong photo size.")
         }
-        let image = output.clampedToExtent().cropped(to: extent)
+        level.settings = key
+        return output.clampedToExtent().cropped(to: extent)
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
             .insertingIntermediate(cache: true)
-        level.key = key
-        level.image = image
-        return image
+    }
+
+    // MARK: Keeping the developed photo
+
+    /// Bytes of graphics memory that `keep` holds.
+    var keptBytes: Int { [fit, close].reduce(0) { $0 + ($1?.kept?.allocatedSize ?? 0) } }
+
+    /// Finishes the RAW step for the fitted view and stores the pixels in this photo's own memory.
+    ///
+    /// Core Image holds only about two decoded RAW photos for the whole process and drops the others,
+    /// also when their output is marked as cached (macOS 27.0). With these pixels, a photo that was
+    /// developed ahead of time, or left a moment ago, appears without a new decode.
+    func keep(_ recipe: DevelopRecipe, cropScale: CGFloat = 0) throws {
+        full = nil
+        if recipe.crop == nil { close = nil }
+        let regional = recipe.highlights != 0 || recipe.shadows != 0
+        if let level = try closeLevel(cropScale: recipe.crop == nil ? 0 : cropScale) {
+            try keep(level, recipe)
+            // The guide comes from the whole photo.
+            if regional { try keep(fit, recipe) }
+        } else {
+            try keep(fit, recipe)
+        }
+        if regional { _ = try guide(recipe, for: fit.image?.extent ?? .zero) }
+    }
+
+    private func keep(_ level: Level, _ recipe: DevelopRecipe) throws {
+        let image = try output(level, recipe)
+        guard level.kept == nil else { return }
+        let size = image.extent.size
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: Int(size.width), height: Int(size.height), mipmapped: false)
+        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        descriptor.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: descriptor) else { throw DevelopError.graphicsUnavailable }
+        let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: nil)
+        destination.colorSpace = Self.workingSpace
+        try context.startTask(toRender: image, from: image.extent, to: destination, at: .zero).waitUntilCompleted()
+        guard let kept = CIImage(mtlTexture: texture, options: [.colorSpace: Self.workingSpace]) else {
+            throw DevelopError.graphicsUnavailable
+        }
+        level.image = kept
+        level.kept = texture
+    }
+
+    /// Makes the RAW engine decode the photo again if it was dropped, so that the next exposure or
+    /// white balance change is quick. What the photo shows stays the same.
+    func warm() throws {
+        let level = close ?? fit
+        guard level.kept != nil, var key = level.settings else { return }
+        // The engine only works for a value that differs from its last one.
+        key = RawKey(scale: key.scale, exposure: key.exposure + 0.001, temperature: key.temperature, tint: key.tint,
+                     sharpness: key.sharpness, noise: key.noise)
+        // A small picture of the whole photo: Core Image only decodes what a drawing needs.
+        let image = Self.reduced(try output(level, key), longEdge: 64)
+        var pixels = [UInt16](repeating: 0, count: 64 * 64 * 4)
+        context.render(image, toBitmap: &pixels, rowBytes: 64 * 8, bounds: image.extent, format: .RGBAh, colorSpace: nil)
+    }
+
+    /// The level for a cropped photo that fits the window, when `fit` holds too little detail for it.
+    private func closeLevel(cropScale: CGFloat) throws -> Level? {
+        guard cropScale > CGFloat(fit.scale) * 1.01, cropScale < 0.9 else { return nil }
+        let level = try close ?? Level(filter: Self.makeFilter(url), scale: 1)
+        level.scale = Float(cropScale)
+        close = level
+        return level
     }
 
     private func grade(_ image: CIImage, _ recipe: DevelopRecipe) throws -> CIImage {

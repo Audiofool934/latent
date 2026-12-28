@@ -22,22 +22,23 @@ struct DevelopView: View {
     private var stage: some View {
         GeometryReader { geometry in
             ZStack {
-                if !develop.hasDrawn, let photo = develop.photo {
+                if !develop.hasDrawn, !develop.holdsLastPhoto, let photo = develop.photo {
                     CameraPreview(client: model.client, photo: photo)
                 }
-                if let renderer = develop.renderer {
-                    DevelopCanvasView(develop: develop, renderer: renderer,
+                if develop.renderer != nil || develop.holdsLastPhoto {
+                    DevelopCanvasView(develop: develop, renderer: develop.renderer,
                                       recipe: develop.comparing ? develop.recipe.before : develop.recipe,
                                       zoom: develop.zoom, isCropping: develop.cropEditor != nil)
-                        .opacity(develop.hasDrawn ? 1 : 0)
+                        .opacity(develop.hasDrawn || develop.holdsLastPhoto ? 1 : 0)
                     if develop.hasDrawn, let editor = develop.cropEditor {
                         CropOverlay(develop: develop, editor: editor)
                     }
                 }
-                DevelopStatus(model: model, develop: develop)
+                if !develop.holdsLastPhoto { DevelopStatus(model: model, develop: develop) }
             }
             .onChange(of: geometry.size, initial: true) { _, size in
-                develop.fitLongEdge = max(size.width, size.height) * (NSApp.keyWindow?.backingScaleFactor ?? 2)
+                let scale = NSApp.keyWindow?.backingScaleFactor ?? 2
+                develop.canvasSize = CGSize(width: size.width * scale, height: size.height * scale)
             }
         }
         .padding(.leading, 24).padding(.trailing, 12).padding(.top, 12).padding(.bottom, 34)

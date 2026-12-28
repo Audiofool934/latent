@@ -5,7 +5,8 @@ import SwiftUI
 
 struct DevelopCanvasView: NSViewRepresentable {
     var develop: DevelopModel
-    var renderer: DevelopRenderer
+    /// Nil leaves the last photo on screen until the next one is ready.
+    var renderer: DevelopRenderer?
     var recipe: DevelopRecipe
     var zoom: CGFloat
     var isCropping: Bool
@@ -16,6 +17,7 @@ struct DevelopCanvasView: NSViewRepresentable {
         view.onZoomChange = { develop.zoom = $0 }
         view.onScaleChange = { develop.displayScale = $0 }
         view.onDraw = { develop.drew($0, renderer: $1) }
+        guard let renderer else { return }
         view.configure(renderer: renderer, recipe: recipe, zoom: zoom, isCropping: isCropping)
     }
 }
@@ -122,14 +124,15 @@ struct DevelopCanvasView: NSViewRepresentable {
         // Decoding at a new size is slow, so a live resize scales the size it already has.
         let photo = renderer.info.pixelSize
         if fitLongEdge == 0 || !inLiveResize {
-            // This size leaves the crop out, so changing the crop does not decode the photo again.
-            let whole = min(bounds.width / photo.width, bounds.height / photo.height)
-            fitLongEdge = (max(photo.width, photo.height) * whole * scale).rounded()
-            cropScale = recipe.crop == nil ? 0 : geometry.fittedSize.width * scale / geometry.imageSize.width
+            let fit = DevelopFit(recipe, photo: photo, canvas: CGSize(width: bounds.width * scale, height: bounds.height * scale))
+            (fitLongEdge, cropScale) = (fit.longEdge, fit.cropScale)
         }
         let place = isCropping
             ? CropStage(photoSize: photo, angle: recipe.crop?.angle ?? 0, viewport: bounds.size).photoFrame
             : geometry.imageFrame
+        // Before the first layout there is no place for the photo. An empty frame must not count as
+        // drawn, because the camera's picture leaves the screen after the first frame.
+        guard !place.isEmpty else { return }
         let frame = DevelopFrame(recipe: recipe, photoFrame: CGRect(
             x: place.minX * scale, y: size.height - place.maxY * scale,
             width: place.width * scale, height: place.height * scale), fitLongEdge: fitLongEdge, cropScale: isCropping ? 0 : cropScale,
@@ -145,7 +148,7 @@ struct DevelopCanvasView: NSViewRepresentable {
         renderer.draw(frame, on: layer) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
-                if case .success(false) = result { self.lastFrame = nil }
+                if case .success(false) = result, self.lastFrame == frame { self.lastFrame = nil }
                 self.onDraw?(result, renderer)
             }
         }
