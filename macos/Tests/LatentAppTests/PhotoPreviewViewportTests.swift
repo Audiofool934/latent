@@ -1,4 +1,6 @@
 import AppKit
+import Metal
+import QuartzCore
 import Testing
 @testable import LatentApp
 
@@ -217,5 +219,61 @@ struct PhotoPreviewCanvasTests {
         #expect(canvas.geometry.offset == CGSize(width: 20, height: -30))
         #expect(canvas.geometry.zoom == 3 && reported.isEmpty)
         #expect(parent.receivedScrolls == 0)
+    }
+
+    /// Composites the canvas as the screen does, because a layer's contents can turn upside down in a flipped view.
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "This Mac has no graphics processor for tests"))
+    func theCanvasShowsThePhotoUprightAndInPlace() throws {
+        let context = try #require(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        // Red on top, and blue at the bottom left.
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 50, width: 200, height: 50))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 100, height: 50))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let canvas = PhotoPreviewCanvas(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        window.contentView = canvas
+        canvas.configure(image: try #require(context.makeImage()), photoID: 1, zoom: 1)
+        canvas.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 400, height: 400, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .shared
+        let texture = try #require(device.makeTexture(descriptor: descriptor))
+        let renderer = CARenderer(mtlTexture: texture, options: nil)
+        let root = CALayer()
+        root.bounds = CGRect(x: 0, y: 0, width: 400, height: 400)
+        root.position = CGPoint(x: 200, y: 200)
+        window.contentView = nil
+        root.addSublayer(try #require(canvas.layer))
+        // Green marks the top of the picture.
+        let top = CALayer()
+        top.backgroundColor = CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        top.frame = CGRect(x: 0, y: 380, width: 400, height: 20)
+        root.addSublayer(top)
+        renderer.layer = root
+        renderer.bounds = root.bounds
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        let queue = try #require(device.makeCommandQueue()), buffer = try #require(queue.makeCommandBuffer())
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        func color(_ x: Int, _ y: Int) -> [UInt8] {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return pixel
+        }
+        // Rows count from the bottom here. Colours are blue, green, red, alpha.
+        #expect(color(200, 395) == [0, 255, 0, 255])
+        #expect(color(100, 250) == [0, 0, 255, 255] && color(300, 250) == [0, 0, 255, 255])
+        #expect(color(100, 150) == [255, 0, 0, 255] && color(300, 150) == [0, 0, 0, 255])
+        #expect(color(100, 50) == [0, 0, 0, 0] && color(100, 350) == [0, 0, 0, 0])
     }
 }
