@@ -35,6 +35,36 @@ extension SharedLibraryTests {
         }
     }
 
+    /// The sidebar and the gallery report positions separately, so only the whole window shows that they agree.
+    @Test func photosDraggedFromTheGalleryLandOnTheSequenceRowUnderThePointer() async throws {
+        let model = try await InteractionFixture.model()
+        let window = open(model)
+        defer { model.shutdownService(); window.close() }
+        func search<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
+            (view as? View) ?? view.subviews.lazy.compactMap { search(type, in: $0) }.first
+        }
+        let content = try #require(window.contentView)
+        try await wait { model.sequenceDrag.destinations.values.contains { $0.sequenceID == "manual" && $0.frame.width > 0 } }
+        try await wait { search(PhotoCollectionView.self, in: content)?.visibleItems().isEmpty == false }
+        // The real row, which AppKit places. It is the last one in the sidebar.
+        let sidebar = try #require(search(NSTableView.self, in: content))
+        let row = sidebar.rect(ofRow: sidebar.numberOfRows - 1)
+        let collection = try #require(search(PhotoCollectionView.self, in: content))
+        let first = try #require(collection.collectionViewLayout?.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame)
+        model.setSelection([1, 2], primary: 1)
+        let start = collection.convert(CGPoint(x: first.midX, y: first.midY), to: nil)
+        let end = sidebar.convert(CGPoint(x: row.midX, y: row.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        collection.mouseDown(with: try mouse(.leftMouseDown, start))
+        collection.mouseDragged(with: try mouse(.leftMouseDragged, end))
+        #expect(model.sequenceDrag.targetID.flatMap { model.sequenceDrag.destinations[$0]?.sequenceID } == "manual")
+        collection.mouseUp(with: try mouse(.leftMouseUp, end))
+        try await wait { InteractionFixture.added == [1, 2] && !model.isSaving }
+    }
+
     @Test func aTypedCaptionSurvivesChoosingAnotherPhotoAndEscapeBringsTheSavedOneBack() async throws {
         let model = try await InteractionFixture.model()
         let window = open(model)

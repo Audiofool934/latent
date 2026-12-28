@@ -120,6 +120,8 @@ private final class InteractionProtocol: URLProtocol, @unchecked Sendable {
 
 /// Suites that share this library run one after another, inside `SharedLibraryTests`.
 @MainActor enum InteractionFixture {
+    static var added: [Int] { InteractionProtocol.library.withLock { $0.added } }
+
     static func model(date: String? = "2026-08-29", prepare: (inout InteractionLibrary) -> Void = { _ in }) async throws -> LibraryModel {
         var fresh = InteractionLibrary()
         prepare(&fresh)
