@@ -248,11 +248,14 @@ All 11 downloaded files were the same on both drives.
 | First load of 10 previews | 90 s | 23 s |
 | Full-size JPEG of an A7R V or A7C II, 7 to 13 MB | 5-11 s | 1-4 s |
 | Whole A7R II RAW, 43 MB | 28 s | 7-8 s |
-| Preview of a JPEG photo | 1080 px, 31 s | 2048 px, 3 s |
+| Preview of a JPEG photo | 1080 px, about 2 s | 2048 px, 3 s |
 
 Six of the 10 files made the first load slow: it read their full-size JPEG and kept only a small version.
 It now reads the screen-sized picture instead, for two photos at a time.
-On a stand-in drive with aDrive's measured speed, the 10 previews went from 98.7 s and 60 MB to 16.9 s and 8 MB.
+A repeat check on the same day measured 19 s on aDrive and 7 s on Google Drive for the same 10 previews.
+
+After about 3 minutes of continuous downloading, aDrive refused requests often: 29 times during 570 MB, each costing about 10 s.
+Every retry recovered, and the 570 MB took nearly 10 minutes.
 
 ## Full resolution
 
