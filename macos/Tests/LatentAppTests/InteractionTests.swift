@@ -1,8 +1,6 @@
 import AppKit
 import Foundation
 import LatentCore
-import LatentDevelop
-import SampleRAW
 import SwiftUI
 import Synchronization
 import Testing
@@ -15,12 +13,8 @@ struct InteractionLibrary: Sendable {
     }
     static let perDay = 300
     var assets = (1...600).reduce(into: [Int: Asset]()) { $0[$1] = Asset() }
-    var recipes: [Int: Data] = [:]
-    var versions: [Int: String] = [:]
     var searches = 0
     var added: [Int] = []
-    var failingRecipes: Set<Int> = []
-    var original = ""
 
     static func day(_ id: Int) -> String { id <= perDay ? "2026-08-29" : "2026-08-30" }
 
@@ -64,19 +58,6 @@ struct InteractionLibrary: Sendable {
             return (200, ["sequence": ["id": "manual", "name": "Manual", "note": "", "item_count": added.count]])
         case let path where path.hasSuffix("/similar"):
             return (200, ["results": [8, 9].map(json), "total": 2])
-        case "/api/develop/originals":
-            return (200, ["originals": [["asset_id": (body?["asset_ids"] as? [Int])?.first ?? 1, "status": "ready", "path": original,
-                                         "error": NSNull(), "bytes_done": 1, "bytes_total": 1]]])
-        case let path where path.hasPrefix("/api/develop/"):
-            let id = Int(url.lastPathComponent)!
-            if let recipe = body?["recipe"] {
-                guard !failingRecipes.contains(id) else { return (500, ["message": "Synthetic failure"]) }
-                guard body?["expected_updated_at"] as? String == versions[id] else { return (409, ["message": "Changed somewhere else"]) }
-                recipes[id] = try! JSONSerialization.data(withJSONObject: recipe)
-                versions[id] = UUID().uuidString
-            }
-            return (200, ["asset_id": id, "recipe": recipes[id].map { try! JSONSerialization.jsonObject(with: $0) } ?? NSNull(),
-                          "updated_at": versions[id] ?? NSNull(), "data_id": "fixture"])
         default:
             let offset = Int(query["offset"] ?? "0")!, limit = Int(query["limit"] ?? "250")!
             let matches = (1...600).filter { id in
@@ -151,7 +132,7 @@ extension SharedLibraryTests {
 
     private func settle(_ model: LibraryModel, line: Int = #line, until condition: () -> Bool = { true }) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
-        while model.isLoading || model.isPaging || model.annotationQueue.hasPendingEdits || model.pastingSettings || !condition() {
+        while model.isLoading || model.isPaging || model.annotationQueue.hasPendingEdits || !condition() {
             try #require(ContinuousClock.now < deadline, "Timed out at line \(line)")
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -394,88 +375,42 @@ extension SharedLibraryTests {
         model.selectPhoto(1)
         try press(model, " ", code: 49)
         try press(model, "z")
-        #expect(model.previewZoom == 2)
+        #expect(model.previewZoom == .actual)
         try press(model, "e")
-        #expect(model.previewZoom == 2 && model.previewPhoto?.id == 2)
+        #expect(model.previewZoom == .actual && model.previewPhoto?.id == 2)
+        try press(model, "z")
+        #expect(model.previewZoom == .fit)
+        try press(model, "z")
         try press(model, " ", code: 49)
-        #expect(model.previewZoom == 1)
+        #expect(model.previewZoom == .fit)
+    }
+
+    @Test func zoomKeysStopAtActualPixels() async throws {
+        let model = try await makeModel()
+        model.selectPhoto(1)
+        model.previewSelection()
+        model.previewActualFactor = 3.4
+        var factors: [CGFloat] = []
+        for _ in 0..<4 { model.zoomIn(); factors.append(model.previewFactor) }
+        #expect(factors == [1.5, 2.25, 3.375, 3.4])
+        model.zoomIn()
+        #expect(model.previewFactor > 3.4)
+        model.zoomOut()
+        #expect(model.previewZoom == .actual)
+        for _ in 0..<20 { model.zoomIn() }
+        #expect(model.previewFactor == PreviewZoom.limit(actual: 3.4))
+        for _ in 0..<20 { model.zoomOut() }
+        #expect(model.previewZoom == .fit)
+        // A photo without more pixels than the screen still opens close up.
+        model.previewActualFactor = 0.6
+        model.toggleCloseUp()
+        #expect(model.previewFactor == PreviewZoom.smallPhoto)
     }
 
     @Test func selectAllSaysWhenMorePhotosAreNotLoaded() async throws {
         let model = try await makeModel()
         try press(model, "a", .command)
         #expect(model.selectedIDs.count == 250 && model.notice?.contains("250 loaded photos of 300") == true)
-    }
-
-    // MARK: Develop settings
-
-    @Test func pastedSettingsKeepEachCropAndUndoTogether() async throws {
-        let model = try await makeModel {
-            $0.recipes[1] = Data(#"{"version":2,"exposure":1.5,"crop":{"x":0.1,"y":0.1,"width":0.5,"height":0.5,"angle":0}}"#.utf8)
-            $0.recipes[2] = Data(#"{"version":1,"contrast":20}"#.utf8)
-            $0.versions = [1: "one", 2: "two"]
-        }
-        func recipe(_ id: Int) throws -> DevelopRecipe? { try library.recipes[id].map { try JSONDecoder().decode(DevelopRecipe.self, from: $0) } }
-        model.selectPhoto(1)
-        model.copySettings()
-        try await settle(model) { model.copiedSettings != nil }
-        #expect(model.copiedSettings?.exposure == 1.5 && model.copiedSettings?.crop == nil)
-        // Photo 11 is a JPEG, which has no develop settings.
-        model.setSelection([2, 3, 11], primary: 2)
-        model.pasteSettings()
-        try await settle(model)
-        #expect(try recipe(2)?.exposure == 1.5 && recipe(2)?.contrast == 0 && recipe(3)?.exposure == 1.5)
-        #expect(library.recipes[11] == nil && model.notice == "Pasted settings to 2 photos. Skipped 1 that are not RAW.")
-        #expect(model.photos[1].developed == true)
-        model.undoLastEdit()
-        try await settle(model)
-        #expect(try recipe(2)?.contrast == 20 && recipe(2)?.exposure == 0 && recipe(3)?.isNeutral == true)
-        model.redoLastEdit()
-        try await settle(model)
-        #expect(try recipe(2)?.exposure == 1.5)
-    }
-
-    @Test func aFailedPasteNamesThePhotoAndUndoesOnlyTheOthers() async throws {
-        let model = try await makeModel { $0.failingRecipes = [2] }
-        var settings = DevelopRecipe()
-        settings.exposure = 1
-        model.copiedSettings = settings
-        model.setSelection([1, 2], primary: 1)
-        model.pasteSettings()
-        try await settle(model)
-        #expect(model.notice?.hasPrefix("The settings of P2.ARW were not changed.") == true)
-        #expect(model.edits.undoSteps.last?.photos.map(\.id) == [1])
-        #expect(!model.develop.hasUnsavedEdits && model.develop.unsavedElsewhere.isEmpty)
-    }
-
-    @Test(.enabled(if: DevelopRenderer.device != nil, "This Mac has no graphics processor for tests"))
-    func undoWhileDevelopingFollowsTheOrderOfSettingsAndRatings() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LatentInteraction-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let raw = folder.appendingPathComponent("sample.dng")
-        try SampleRAW.write(to: raw)
-        let model = try await makeModel { $0.original = raw.path }
-        model.selectPhoto(1)
-        try press(model, "d")
-        try await settle(model) { model.develop.phase == .ready }
-        model.develop.set(.exposure, to: 1)
-        try press(model, "3")
-        model.develop.set(.exposure, to: 2)
-        var states: [String] = []
-        func note() { states.append("\(model.develop.recipe.exposure) \(model.photos[0].rating ?? 0)") }
-        for _ in 0..<3 { try press(model, "z", .command); note() }
-        for _ in 0..<3 { try press(model, "z", [.command, .shift]); note() }
-        #expect(states == ["1.0 3", "1.0 0", "0.0 0", "1.0 0", "1.0 3", "2.0 3"])
-        // Pasting to the open photo is one of its own steps.
-        model.copiedSettings = .neutral
-        model.pasteSettings()
-        #expect(model.develop.recipe.isNeutral && model.edits.undoSteps.count == 1)
-        try press(model, "z", .command)
-        #expect(model.develop.recipe.exposure == 2)
-        model.previewPhoto = nil
-        await model.develop.finishWork()
-        try await settle(model)
     }
 
     // MARK: Gallery input

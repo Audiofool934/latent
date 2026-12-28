@@ -11,7 +11,6 @@ struct GalleryPlace: Equatable {
     /// How many photos to load again so that the selected one is among them.
     var photoCount = 0
     var previewing = false
-    var developing = false
     /// A finished search is shown again without asking the search engine twice.
     var searchID: String?
 }
@@ -31,7 +30,7 @@ extension LibraryModel {
         let index = photos.firstIndex { $0.id == selectedID }
         return GalleryPlace(view: .photos(source, searchFilters), selectedID: selectedID, selectedIDs: selectedIDs,
                             photoCount: index.map { $0 + 1 } ?? 0, previewing: previewPhoto != nil,
-                            developing: developing, searchID: activeSearchHistoryID)
+                            searchID: activeSearchHistoryID)
     }
 
     func rememberPlace(before next: GallerySource, filters: PhotoFilters?) {

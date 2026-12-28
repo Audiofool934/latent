@@ -23,8 +23,6 @@ public struct Photo: Codable, Identifiable, Hashable, Sendable {
     public var similarity: Double?
     public var timelapse: TimelapseBadge?
     public var exif: PhotoEXIF?
-    /// True when develop settings are saved for this photo. Previews still show the camera's picture.
-    public var developed: Bool?
 
     /// The cached preview has already had EXIF orientation applied.
     public var aspectRatio: Double {

@@ -1,16 +1,8 @@
 import Foundation
 
-/// Develop settings as the workspace holds them. A missing recipe means the photo is as shot.
-public struct SavedDevelop<Recipe: Decodable & Sendable>: Decodable, Sendable {
-    public let assetId: Int
-    public let recipe: Recipe?
-    public let updatedAt: String?
-    public let dataId: String
-}
-
 struct LocalOriginals: Decodable, Sendable { let originals: [LocalOriginal] }
 
-/// The state of one original's copy on this Mac.
+/// Whether the full resolution of a photo is on this Mac: the original, or the full-size picture inside it.
 public struct LocalOriginal: Decodable, Equatable, Sendable {
     public enum Status: String, Decodable, Sendable { case missing, queued, downloading, ready, failed }
     public let assetId: Int
@@ -21,8 +13,12 @@ public struct LocalOriginal: Decodable, Equatable, Sendable {
     public let bytesTotal: Int64
     public let bytesPerSecond: Int64?
     public let retrying: Bool?
+    /// The camera's own full-size picture, which opens faster than the RAW data.
+    public let embedded: PictureFile.Embedded?
 
-    public var fileURL: URL? { status == .ready ? path.map { URL(fileURLWithPath: $0) } : nil }
+    public var file: PictureFile? {
+        status == .ready ? path.map { PictureFile(url: URL(fileURLWithPath: $0), embedded: embedded) } : nil
+    }
 }
 
 struct CloudPreviews: Decodable, Sendable { let previews: [CloudPreview] }

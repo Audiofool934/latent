@@ -131,9 +131,12 @@ class CloudFolderRangeSource:
 class LocalCopySource:
     """Reads the finished copy of an original that is already on this Mac."""
 
-    def __init__(self, path: Path, asset: RemoteAsset) -> None:
+    def __init__(
+        self, path: Path, asset: RemoteAsset, expected_hashes: Mapping[str, str] | None = None
+    ) -> None:
         self.path = path
         self.asset = asset
+        self.expected_hashes = asset.file_hashes if expected_hashes is None else expected_hashes
         self.range_requests = self.bytes_transferred = self.metadata_elapsed_ms = 0
 
     def read_range(self, start: int, length: int) -> bytes:

@@ -485,7 +485,6 @@ struct MasonryGallery: NSViewRepresentable {
         cell.stars.stringValue = String(repeating: "★", count: photo.rating ?? 0)
         cell.needsLayout = true
         cell.date.stringValue = PhotoFormatting.day(photo.captureDay)
-            + (photo.developed == true ? " · Edited" : "")
             + (photo.timelapse.map { " · \($0.photoCount) frames" } ?? "")
         let flag = photo.flag ?? .unmarked
         cell.picture.alphaValue = flag == .reject ? 0.4 : 1
@@ -494,9 +493,7 @@ struct MasonryGallery: NSViewRepresentable {
         cell.flag.layer?.backgroundColor = flag == .unmarked ? nil : NSColor.black.withAlphaComponent(0.7).cgColor
         cell.flag.contentTintColor = flag == .pick ? .systemGreen : .systemRed
         cell.setAccessibilityLabel("\(photo.name), \(PhotoFormatting.day(photo.captureDay)), \(flag.rawValue), \(photo.rating ?? 0) stars"
-            + (photo.developed == true ? ", edited" : "")
             + (photo.timelapse.map { ", time-lapse group, \($0.photoCount) frames" } ?? ""))
-
     }
 
     func startLoadingIfNeeded() {

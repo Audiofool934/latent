@@ -135,9 +135,8 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Shift with a rating or flag key also opens the next photo.
   A turns auto-advance on, which does the same without Shift.
   Only a new mark on a single photo moves on, and a held key grades one photo.
-- Cmd-Z and Shift-Cmd-Z undo and redo ratings, flags, captions, and pasted develop settings, also after the gallery changed.
+- Cmd-Z and Shift-Cmd-Z undo and redo ratings, flags, and captions, also after the gallery changed.
   One key press on several photos is one step, and each photo gets its own earlier value back.
-  In the Develop view the same history includes the settings of the open photo.
   Text fields keep their own undo, and closing Latent clears the history.
 - W and E or the left and right arrow keys move to the previous or next photo in either the gallery or preview.
   The up and down arrow keys move within a gallery column; Page Up, Page Down, Home, and End also work.
@@ -146,7 +145,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Cmd-A selects the loaded photos and says when more are not loaded yet; Escape returns to one selected photo.
 - Back and Forward (Cmd-[ and Cmd-]) return to an earlier gallery with its selected photo, preview, and filters.
 - Refreshing, moving photos to Trash, and saving in a filtered gallery keep the loaded photos and the position.
-- Right-click a photo in the gallery, preview, or Develop view for its actions.
+- Right-click a photo in the gallery or preview for its actions.
   The menu acts on the whole selection only when it opens on a selected photo.
 - Drag selected photos onto a sequence in the sidebar to add them; Escape cancels the drag.
 - View > Show Only narrows the current photos to unmarked, picked, rejected, or starred ones (Option-Cmd-1 to 5).
@@ -174,11 +173,12 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Find similar uses local image vectors, and large date galleries append 250 photos at a time.
 - Clicking a Timeline year, month or day displays all photos in that period, with pagination and restart restoration preserving the selected scope.
 - Timeline disclosure arrows expand and collapse the sidebar independently of the selected gallery.
-- Space, Return, or a double-click opens a proportional cached preview in the main image area above the review bar, keeping the sidebar, title, and search visible.
-- Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 8 times the fitted size.
-- Double-click the preview to switch between 2 times the fitted size and Fit; the footer also provides zoom buttons, and the value between them returns to Fit.
+- Space, Return, or a double-click opens a proportional preview in the main image area above the review bar, keeping the sidebar, title, and search visible.
+- Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 400%, or 8 times the fitted size when that is more.
+- Double-click the preview to switch between Fit and 100%; the footer also provides zoom buttons, and the value between them returns to Fit.
 - Drag or scroll a zoomed preview to pan within the image bounds; smaller image axes stay centered.
-- Z switches between Fit and 2 times the fitted size, and Cmd-plus, Cmd-minus, and Cmd-0 zoom the open photo.
+- Z also switches between Fit and 100%, and Cmd-plus, Cmd-minus, and Cmd-0 zoom the open photo.
+  A zoom step never jumps over 100%.
 - Zoom and position stay the same on the next photo, so a series can be compared at one spot; closing the preview returns to Fit.
 - At Fit, a two-finger sideways swipe opens the next or previous photo, and pinching in closes the preview.
 - Previewing several selected photos pages only through those, and they stay selected afterwards.
@@ -222,11 +222,10 @@ Latent reads it through CloudDrive2's API and gets a photo on screen in three st
    For a RAW file it reads only the camera's embedded preview, whose place in the file is in the catalog.
    For a JPEG it asks the drive for its own preview.
    The footer says when a sharper preview is loading, and offers **Try again** when it fails.
-3. The whole RAW file is downloaded only for Develop.
-   View > **Download RAW of Viewed Cloud Photos** also starts it after three seconds on one photo; it is on by default.
-   Photo actions > **Download RAW to this Mac** downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
+3. The full resolution follows when the user zooms in, or stays on the photo.
+   See [Full resolution](#full-resolution).
 
-A RAW download uses two connections and 4 MiB parts, and Develop shows its size, speed, and time left.
+A download uses two connections and 4 MiB parts.
 Each finished part is recorded, so a dropped connection, an expired link, or a restart continues instead of starting again.
 The photo on screen takes the connections from background downloads at once.
 A finished copy is compared with the drive's hash before it opens.
@@ -236,110 +235,64 @@ Google Drive needed 1.2 to 1.4 seconds before the first byte.
 The API path was tested only against a stand-in drive (`tests/cloud_drive.py`), because an agent cannot read CloudDrive2's token.
 The larger Google Drive preview, which Latent requests by changing the size in the preview link, also needs a check with a real account.
 
-## Develop view
+## Full resolution
 
-Press D, or choose **Develop** in the review bar, to edit the selected RAW photo.
-The view replaces the preview and keeps the review bar, so ratings, flags, captions, and W/E paging work while editing.
+Latent is for looking at photos and choosing them; PhotoLab does the editing.
+The preview therefore shows every photo at its full resolution, so that focus can be judged before a photo goes to PhotoLab.
 
-- **Light:** exposure, contrast, highlights, shadows, whites, and blacks.
-- **Color:** temperature, tint, vibrance, and saturation.
-- **Detail:** sharpness and noise reduction.
-- **Crop:** press C, or click the crop button, to crop and straighten.
+- At **100%**, one pixel of the photo covers one pixel of the screen.
+  Z or a double-click switches between Fit and 100%, and the spot in view stays the same on the next photo.
+  A photo with fewer pixels than the screen opens at 2 times the fitted size.
+- The footer shows the size of the picture on screen, and says whether it is the preview or the full resolution.
+- A photo on this Mac opens at full resolution at once.
+  Nothing is copied first.
+- For a photo on a cloud drive, zooming in starts the download at once, and the footer shows its progress.
+  At Fit it starts after half a second when the camera put a full-size JPEG in the RAW file, and after three seconds when the whole original is needed.
+  View > **Download Full Resolution of Viewed Cloud Photos** turns off the downloads at Fit; it is on by default.
+- Photo actions > **Download RAW to this Mac** downloads up to 500 selected photos in the background, as far as the `originals` budget allows.
 
-The histogram above the controls shows the edited and cropped photo, and follows a slider while it moves.
+### Where the picture comes from
 
-In the crop tool, drag a handle to resize, or drag inside the crop to move it.
-**Shape** keeps a ratio (original, 1:1, 3:2, 4:3, 5:4, or 16:9), and the button beside it swaps width and height.
-**Straighten** turns the photo by up to 45 degrees each way, and makes the crop smaller where a corner would be empty.
-Turning the photo back restores the size.
-Return, Escape, or C closes the tool.
+The service (`latent/pictures.py`) answers `/api/originals` with a local file, in this order:
 
-Click a value to type it, and double-click a setting's name to reset it.
-In a value, the up and down arrow keys change it by one step, or by ten with Shift, and Escape leaves it without the typed text.
-Cmd-Z and Shift-Cmd-Z undo and redo; one slider drag is one step.
-Shift-Cmd-C copies the settings of a RAW photo, and Shift-Cmd-V pastes them to the open photo or to every selected RAW photo.
-A crop belongs to its photo, so it is neither copied nor replaced.
-Backslash shows the photo before the edits, with the same crop so that both pictures line up.
-Double-click the photo for 1:1, where one photo pixel covers one screen pixel.
-Escape closes the export panel first, then the view.
+1. The original itself in a local folder, or its verified copy in `<state-dir>/originals`.
+2. The camera's full-size JPEG inside the RAW file, when the catalog knows its place.
+   Sony's A7R V and A7C II write one of 2 to 9 MB, so a photo of 60 to 80 MB needs only that part.
+3. The whole original.
+   Sony's A7R II puts only a 1616-pixel preview in its files, so 100% needs all 42 MB.
 
-Edits save shortly after each change, and quitting waits for a save or an export that is still running.
-If a save fails, the edit stays in the app and the panel offers **Save again**.
-**Export…** (Shift-Cmd-E) writes a full-size HEIC (10-bit) or JPEG in Display P3 or sRGB, with the camera's EXIF data.
-Exported files are named `<name>_Latent`, never replace an existing file, and are not imported as new photos.
+The app (`FullPicture.swift`) decodes that JPEG with ImageIO, or the RAW data with Apple's default RAW engine.
+RAW 9 is not used here: it takes about six times as long, and it makes no difference for judging focus.
+The result is one picture at full size, one at half size, and one with exactly the pixels of the fitted photo.
+The canvas shows the smallest one that has a pixel for each pixel on the screen, because the graphics processor does not smooth a picture that it makes much smaller.
 
-### How it works
+`FullPictureStore` keeps the photo on screen, the next two, and the previous one ready, and decodes them ahead of time when their files are on this Mac.
+It uses at most 1.6 GB, or a twelfth of the Mac's memory when that is less, but never less than 500 MB.
+It is empty 20 seconds after the preview closes, and keeps only the photo on screen when macOS reports low memory.
 
-- `LatentDevelop` is a separate Swift module that draws on the GPU; pixels never pass through Python.
-- Apple's RAW 9 engine demosaics, denoises, and sharpens.
-  Latent's own Core Image kernels in `GradingKernels.swift` apply tone and color afterwards.
-- The service copies each original into `<state-dir>/originals` before it opens, and copies the next two photos ahead of time.
-  Copies are read-only and hash-checked, an interrupted copy resumes, and the oldest copies make room within the `originals` budget (8 GiB by default).
-- One versioned recipe holds the settings.
-  `DevelopRecipe.swift` and `latent/develop.py` must accept the same names and limits.
-- A crop is stored as shares of the upright photo plus an angle, so it fits every size.
-  Only a recipe with a crop is written as version 2; an older Latent refuses it instead of dropping the crop.
-- A crop without an angle keeps the photo's own pixels.
-  A turned one is resampled once, with linear filtering.
-- When a frame shows the whole finished picture, the histogram counts a small copy of that frame.
-  At 1:1 and in the crop tool it develops a small picture of its own.
-  Counting runs on another queue, at most twenty times a second, and only for the newest edit.
+Two macOS 27.0 behaviors shape this code:
 
-- `DevelopShelf` keeps the photos that are ready to show: the open one, the next one, and up to four that were just left.
-  Decoding a RAW file takes most of a second at any size on screen, so the next photo is developed while the current one is in view.
-  Work ahead starts 150 ms after a photo opens, follows the direction of paging, and only uses an original that is already on this Mac.
-  Photos that the view skips are not decoded.
-- Each photo on the shelf keeps its fitted picture in its own graphics memory, 320 MB in total at most.
-  The shelf empties 20 seconds after the develop view closes, and at once when macOS reports low memory.
-
-Six macOS 27.0 behaviors shape this code, and each has a comment where it matters:
-
-- RAW 9 returns a green cast unless the Core Image working space is extended linear sRGB.
-- At half size or below, reading `outputImage` twice without changing a property halves the image again.
-- Setting `scaleFactor`, even to the same value, decodes the photo again, which takes seconds.
-- Core Image returns wrong values when it computes only part of the highlights and shadows guide, so the guide is always finished whole.
-- Core Image holds about two decoded RAW photos for the whole process and drops older ones, also when their output is marked as cached.
+- Core Image needs extended linear sRGB as its working space for RAW files.
 - While Core Image decodes a RAW file, every other drawing in the same context waits, so each photo has its own context.
 
 ### Measured speed
 
-Measured on 2026-12-24 on the Mac mini (M6, macOS 27.0) at a 2400-pixel fitted size, on an otherwise quiet Mac, with one 42-megapixel and one 60-megapixel Sony file already on this Mac:
+Measured on 2026-12-28 on the Mac mini (M6, macOS 27.0) with Sony files on its internal disk, in a window of 1440 by 1000 points:
 
-| Action | Median | 95th percentile |
-| --- | --- | --- |
-| Exposure | 6-8 ms | 7-9 ms |
-| Exposure with highlights and shadows in use | 14-15 ms | 16-18 ms |
-| Shadows or vibrance | 4-6 ms | 5-8 ms |
-| Temperature | 7-8 ms | 10-11 ms |
-| Noise reduction | 12-16 ms | 16-26 ms |
-| Moving the photo at 1:1 | 6-8 ms | 33-55 ms |
+| Action | Time |
+| --- | ---: |
+| Open the first 61-megapixel photo at full resolution | 164 ms |
+| Next photo at 100%, after 1 s on each, median of 8 | 24 ms |
+| Decode the camera's JPEG of a 61-megapixel file | 46-61 ms |
+| Decode the RAW data of a 42-megapixel file | 209-267 ms |
+| Decode the RAW data of a 61-megapixel file | 472-501 ms |
 
-Opening a photo that was not developed ahead of time and drawing it took 0.8 to 1.3 seconds, the first 1:1 view 0.2 to 0.3 seconds, and a full-size HEIC export 2.1 to 3.4 seconds.
-These times cover drawing into memory, not frame pacing on screen.
-Heavy work in other apps makes them several times longer.
-
-To measure slider changes on a copy of a RAW file, with the histogram running:
+The two rows about the preview measure until the canvas has the full resolution, not frame pacing on screen.
+To repeat them with a test library whose photos are on this Mac:
 
 ```sh
-swift build --package-path macos -c release --product LatentDevelopBenchmark
-"$(swift build --package-path macos -c release --show-bin-path)/LatentDevelopBenchmark" /path/to/copy.ARW 200
+LATENT_BENCHMARK_RAW_URL=http://127.0.0.1:8897 scripts/test-macos.sh -c release -Xswiftc -enable-testing --filter InteractionBenchmarks
 ```
-
-To measure opening and paging through several files, including how smooth a drag stays while the next photo is decoded:
-
-```sh
-"$(swift build --package-path macos -c release --show-bin-path)/LatentDevelopBenchmark" --open /path/to/copy-1.ARW /path/to/copy-2.ARW /path/to/copy-3.ARW
-```
-
-Measured on 2026-12-27 on the same Mac with four files of 42 and 61 megapixels, in a debug build of the app while other builds ran:
-
-| Action | Before | After |
-| --- | ---: | ---: |
-| Page to the next RAW photo in the app, after 1.5 s on each, median | 965-1011 ms | 35-63 ms |
-| Page through several RAW photos quickly, until the last one shows | 1.3-1.9 s | 26-32 ms |
-
-The second row used photos that were still on the shelf.
-A photo that was never developed still takes one full decode.
 
 ### Stable review controls and photo info
 
@@ -598,8 +551,7 @@ Pre-change catalog and workspace backups are kept under `var/backups/navigation-
 ## Remaining scope
 
 The app does not yet bundle a Python runtime or replace the backend in Swift.
-The Develop view does not yet offer local adjustments, retouching, or copying settings between photos.
-Cached previews and Curator results still use the camera's picture, not the edit.
+Editing is out of scope since December 2026; the PhotoLab handoff covers it.
 Explicit ownership of a supplied Python runtime is supported as described above.
 Grounded Curator notes (for any selected photo) and global Visual motifs are available directly in the native client alongside the existing web interface and CLI.
 Future performance claims about continuous scrolling should use frame pacing and Instruments on the target machine, including memory pressure and cold-cache conditions.

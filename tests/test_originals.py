@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from cloud_drive import FakeCloudDrive
-from test_develop import wait_until
+from waiting import wait_until
 
 from latent.errors import CloudUnavailableError, ConfigurationError
 from latent.originals import CHUNK_SIZE, OriginalsCache

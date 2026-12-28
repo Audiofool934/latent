@@ -9,6 +9,8 @@ public struct DecodedImage: @unchecked Sendable {
 
 public actor ImagePipeline {
     public static let shared = ImagePipeline()
+    /// The longest edge of the large previews that the service makes.
+    public static let previewSize = 2560
     private struct CachedImage {
         let value: DecodedImage
         var access: UInt64
@@ -28,7 +30,7 @@ public actor ImagePipeline {
     private let byteBudget: Int
     private let session: URLSession
 
-    public init(session: URLSession? = nil, byteBudget: Int = 128 * 1024 * 1024) {
+    public init(session: URLSession? = nil, byteBudget: Int = 256 * 1024 * 1024) {
         precondition(byteBudget > 0)
         self.byteBudget = byteBudget
         let configuration = URLSessionConfiguration.ephemeral
@@ -40,7 +42,7 @@ public actor ImagePipeline {
 
     public func image(at url: URL, maximumPixelSize: Int) async throws -> DecodedImage {
         try Task.checkCancellation()
-        let size = [256, 512, 1024, 2048].first { $0 >= maximumPixelSize } ?? 2048
+        let size = [256, 512, 1024, 2048].first { $0 >= maximumPixelSize } ?? Self.previewSize
         let key = "\(url.absoluteString)#\(size)"
         clock &+= 1
         if var entry = cache[key] {

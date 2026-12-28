@@ -29,7 +29,7 @@ DEFAULT_CACHE_BUDGETS = {
     "contact": 3 * GIB,
     "preview": 4 * GIB,
     "temporary": 1 * GIB,
-    # Full originals open in the develop view; about 100 files from a 61 MP camera.
+    # Full-resolution pictures and originals from a cloud drive; about 180 files of 42 MP.
     "originals": 8 * GIB,
 }
 

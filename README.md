@@ -35,9 +35,9 @@ Originals stay where they are: on a local disk, an external drive, or a mounted 
 - **Imports.**
   Add camera cards or folders and build previews for camera RAW (ARW, CR2, CR3, NEF, NRW, RAF, DNG, ORF, RW2, PEF, SRW), JPEG, HEIF/HIF, PNG, and TIFF.
   Copy originals into an archive folder with verified checksums.
-- **Develop.**
-  Edit RAW photos with Apple's RAW 9 engine in the native app: light, color, sharpness, noise reduction, crop, and straighten, with a live histogram, up to 1:1 and beyond.
-  Edits are saved as settings, the original is never changed, and full-size export writes a new 10-bit HEIC or JPEG.
+- **Full-resolution RAW preview.**
+  In the native app, check focus at 100% on RAW files on this Mac or on a cloud drive.
+  For many cameras only a few megabytes of a cloud RAW are downloaded, and the next photos are made ready ahead of time.
 - **Editing handoff.**
   Prepare a batch for DxO PhotoLab and save finished photos next to their originals.
 - **Timelapse organizer.**
@@ -126,7 +126,7 @@ See [local search](docs/local-embeddings.md) for the llama.cpp requirement and t
 ### Local preview storage
 
 Imports keeps small contact images for search and larger previews for browsing on this Mac.
-The Develop view also keeps copies of the originals you open, so that they open fast the next time.
+It also keeps the full resolution of cloud photos that you viewed, so that they open fast the next time.
 The default limits are 3 GiB for contacts, 4 GiB for previews, 1 GiB for temporary images, and 8 GiB for originals.
 To retain a larger library, save byte limits in `~/Library/Application Support/Latent/phase0/cache-budgets.json`, for example:
 
@@ -180,7 +180,7 @@ Latent separates your data into three layers:
 1. **The archive.** Your originals and sidecars, which browsing and search only read.
 2. **A rebuildable index.** Metadata, contact and preview images, and search vectors in a local SQLite catalog and cache.
    You can delete it and rebuild it from the archive.
-3. **The workspace.** Ratings, captions, flags, develop settings, Sequences, imports, and search history, stored apart from the index.
+3. **The workspace.** Ratings, captions, flags, Sequences, imports, and search history, stored apart from the index.
 
 A Python service in `src/latent` owns all three layers.
 The native client in `macos/` is built with SwiftUI and AppKit and talks to the service over loopback HTTP.
@@ -213,7 +213,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" scripts/test-macos.sh
 
 ## Limitations
 
-- The Develop view has no local adjustments or retouching yet, and gallery previews keep showing the camera's picture.
+- Latent does not edit photos; the PhotoLab handoff covers that.
 - Latent is not packaged or notarized, and the app depends on the checkout's Python environment.
 - Cloud archives are supported through CloudDrive2 only.
 - Most real-world archive testing used Sony ARW files; other supported RAW formats rely on ExifTool embedded JPEG preview extraction.

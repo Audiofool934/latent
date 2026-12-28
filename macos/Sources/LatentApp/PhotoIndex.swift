@@ -41,7 +41,7 @@ struct PhotoIndex {
         task = Task { [pipeline] in
             for (index, url) in urls.enumerated() {
                 guard index == 0 || !Task.isCancelled else { return }
-                _ = try? await pipeline.image(at: url, maximumPixelSize: 2048)
+                _ = try? await pipeline.image(at: url, maximumPixelSize: ImagePipeline.previewSize)
                 // The last list may be loading the photo that is now in view. Stopping it earlier would start that again.
                 if index == 0 { previous?.cancel() }
             }

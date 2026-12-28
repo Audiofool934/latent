@@ -407,7 +407,7 @@ struct ImportsView: View {
             }
             Text(batch.destination?.cloud == nil
                  ? "Each disk copy is verified by checksum. Keep the source connected until the batch finishes."
-                 : "The upload runs in the background, so you can rate and develop meanwhile. Each cloud copy must be confirmed before the next file. Keep CloudDrive and the source connected; pending uploads can be resumed.")
+                 : "The upload runs in the background, so you can review and rate meanwhile. Each cloud copy must be confirmed before the next file. Keep CloudDrive and the source connected; pending uploads can be resumed.")
                 .foregroundStyle(.secondary)
             Text("Originals remain in place. AI search is a separate step.").font(.callout)
             HStack {
@@ -433,7 +433,7 @@ struct ImportsView: View {
             Text(batch.destination?.path ?? "").font(.callout.monospaced()).textSelection(.enabled)
             Text("Latent first compares each file with its cloud copy again. A file that changed, or that the cloud cannot confirm, stays on this Mac together with its edits.")
                 .foregroundStyle(.secondary)
-            Text("Ratings, captions, and develop settings do not change. Develop downloads a RAW file again when you open it.")
+            Text("Ratings, flags, and captions do not change. Latent downloads a RAW file again when you check it at 100% or edit it.")
                 .foregroundStyle(.secondary)
             Text("The space is free after you empty the Trash in Finder. Until then you can put the files back.").font(.callout)
             HStack {

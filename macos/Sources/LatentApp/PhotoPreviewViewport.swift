@@ -1,10 +1,11 @@
 import AppKit
+import LatentCore
 import SwiftUI
 
 /// Zoom is relative to the photo fitted in the view.
 struct PhotoPreviewGeometry {
     static let maximumZoom: CGFloat = 8
-    /// The develop view raises this so that every photo can reach its own full size.
+    /// A photo with many pixels needs more than `maximumZoom` to reach its own full size.
     var zoomLimit = Self.maximumZoom
     private(set) var imageSize: CGSize
     private(set) var viewportSize: CGSize
@@ -42,6 +43,14 @@ struct PhotoPreviewGeometry {
         pan(to: offset)
     }
 
+    /// A sharper picture of the same photo can have a slightly different shape. The spot in view stays.
+    mutating func replace(imageSize size: CGSize) {
+        guard size != imageSize else { return }
+        let kept = focus
+        imageSize = size
+        focus = kept
+    }
+
     mutating func setZoom(_ requested: CGFloat, anchor: CGPoint? = nil) {
         guard requested.isFinite else { return }
         let next = min(zoomLimit, max(1, requested))
@@ -77,9 +86,13 @@ struct PhotoPreviewGeometry {
 }
 
 struct PhotoPreviewViewport: NSViewRepresentable {
-    var image: CGImage
+    var image: CGImage?
+    var picture: FullPicture?
     var photoID: Int
+    /// Relative to the fitted photo.
     @Binding var zoom: CGFloat
+    /// The zoom that a double-click opens, which is 100%.
+    var closeZoom: CGFloat = 2
     /// Kept between photos, so a series can be compared at the same spot.
     @Binding var focus: CGPoint
     var step: (Int) -> Void = { _ in }
@@ -89,7 +102,8 @@ struct PhotoPreviewViewport: NSViewRepresentable {
     func makeNSView(context: Context) -> PhotoPreviewCanvas { PhotoPreviewCanvas() }
 
     func updateNSView(_ view: PhotoPreviewCanvas, context: Context) {
-        view.configure(image: image, photoID: photoID, zoom: zoom, focus: focus)
+        view.closeZoom = closeZoom
+        view.configure(image: image, picture: picture, photoID: photoID, zoom: zoom, focus: focus)
         view.onZoomChange = { zoom = $0 }
         view.onFocusChange = { focus = $0 }
         view.onStep = step
@@ -155,7 +169,9 @@ struct PhotoSwipe {
     required init?(coder: NSCoder) { nil }
 
     /// The zoom that a double-click opens.
-    var closeZoom: CGFloat { 2 }
+    var closeZoom: CGFloat = 2 {
+        didSet { geometry.zoomLimit = PreviewZoom.limit(actual: closeZoom) }
+    }
 
     /// Draws the photo again after its position changes.
     func redraw() { needsDisplay = true }
@@ -164,6 +180,7 @@ struct PhotoSwipe {
         dragOrigin = nil
         isDragging = false
         geometry = PhotoPreviewGeometry(imageSize: imageSize, viewportSize: bounds.size)
+        geometry.zoomLimit = PreviewZoom.limit(actual: closeZoom)
     }
 
     /// Applies a zoom chosen outside the canvas.
@@ -199,7 +216,12 @@ struct PhotoSwipe {
         geometry.setZoom(zoom, anchor: anchor)
         updatePresentation()
         onZoomChange?(geometry.zoom)
-        onFocusChange?(geometry.focus)
+        reportFocus()
+    }
+
+    /// Fit has no spot of its own. The last one stays, so that zooming in again goes back to it.
+    private func reportFocus() {
+        if geometry.zoom > 1 { onFocusChange?(geometry.focus) }
     }
 
     private func toggleZoom(at point: CGPoint) {
@@ -233,7 +255,7 @@ struct PhotoSwipe {
             geometry.pan(to: CGSize(width: geometry.offset.width + event.scrollingDeltaX * multiplier,
                                     height: geometry.offset.height + event.scrollingDeltaY * multiplier))
             redraw()
-            onFocusChange?(geometry.focus)
+            reportFocus()
         } else if let step = swipe.step(for: event) { onStep?(step) }
         // Never forward a preview scroll into the retained gallery underneath it.
     }
@@ -259,7 +281,7 @@ struct PhotoSwipe {
         geometry.pan(to: CGSize(width: origin.offset.width + delta.width,
                                 height: origin.offset.height + delta.height))
         redraw()
-        onFocusChange?(geometry.focus)
+        reportFocus()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -278,38 +300,54 @@ struct PhotoSwipe {
 }
 
 @MainActor final class PhotoPreviewCanvas: PhotoZoomCanvas {
-    private var photoID: Int?
-    private var sourceImage: CGImage?
+    private(set) var photoID: Int?
+    private var image: CGImage?
+    private var picture: FullPicture?
     private var keptFocus: CGPoint?
     /// The graphics processor scales the photo. Drawing it on the main thread took longer than a frame,
     /// for each new photo and for every step of a pan or zoom.
-    private let picture = CALayer()
+    private let photoLayer = CALayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         layerContentsRedrawPolicy = .never
-        picture.contentsGravity = .resize
-        picture.minificationFilter = .trilinear
-        layer?.addSublayer(picture)
+        photoLayer.contentsGravity = .resize
+        photoLayer.minificationFilter = .trilinear
+        layer?.addSublayer(photoLayer)
         setAccessibilityLabel("Photo preview")
         setAccessibilityIdentifier("photo-preview-canvas")
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(image: CGImage, photoID: Int, zoom: CGFloat, focus: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+    var showsFullResolution: Bool { picture != nil }
+
+    /// The pixels that the layer shows now.
+    var shownPixels: CGSize? {
+        guard let contents = photoLayer.contents as CFTypeRef? else { return nil }
+        if CFGetTypeID(contents) == CGImage.typeID {
+            let image = contents as! CGImage
+            return CGSize(width: image.width, height: image.height)
+        }
+        return (contents as? IOSurface).map { CGSize(width: $0.width, height: $0.height) }
+    }
+
+    /// Shows the full resolution when it is there, and the preview until then.
+    func configure(image: CGImage?, picture: FullPicture? = nil, photoID: Int, zoom: CGFloat,
+                   focus: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        guard let size = picture?.pixelSize ?? image.map({ CGSize(width: $0.width, height: $0.height) }) else { return }
+        self.image = image
+        self.picture = picture
         let isNewPhoto = self.photoID != photoID
-        if self.photoID != photoID {
+        // Zooming in without a pointer goes to the spot that was last in view.
+        let zoomsIn = zoom > 1 && geometry.zoom == 1
+        if isNewPhoto {
             self.photoID = photoID
-            start(imageSize: CGSize(width: image.width, height: image.height))
-        }
-        if sourceImage !== image {
-            sourceImage = image
-            withoutAnimation { picture.contents = image }
-        }
+            start(imageSize: size)
+        } else { geometry.replace(imageSize: size) }
         apply(zoom: zoom)
-        if isNewPhoto, zoom > 1 {
-            keptFocus = focus
+        if isNewPhoto || zoomsIn, zoom > 1 {
+            if geometry.viewportSize.width == 0 { keptFocus = focus }
             geometry.focus = focus
             redraw()
         }
@@ -325,14 +363,22 @@ struct PhotoSwipe {
         }
     }
 
-    override func redraw() {
-        withoutAnimation { picture.frame = geometry.imageFrame }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        redraw()
     }
 
-    private func withoutAnimation(_ change: () -> Void) {
+    override func redraw() {
+        let scale = window?.backingScaleFactor ?? 1
+        var frame = geometry.imageFrame
+        // Between two pixels of the screen, a photo at 100% would be soft everywhere.
+        frame = CGRect(x: (frame.minX * scale).rounded() / scale, y: (frame.minY * scale).rounded() / scale,
+                       width: (frame.width * scale).rounded() / scale, height: (frame.height * scale).rounded() / scale)
+        let contents: AnyObject? = picture?.surface(covering: frame.width * scale) ?? image
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        change()
+        if photoLayer.contents as AnyObject? !== contents { photoLayer.contents = contents }
+        photoLayer.frame = frame
         CATransaction.commit()
     }
 }

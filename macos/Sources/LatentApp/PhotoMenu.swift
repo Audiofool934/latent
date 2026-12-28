@@ -16,7 +16,6 @@ import LatentCore
         } else {
             menu.add("Back to Gallery", key: " ") { model.previewPhoto = nil }
         }
-        menu.add(model.developing ? "Close Develop" : "Develop", key: "d", enabled: single && photo.isRAW) { model.toggleDeveloping() }
         menu.addItem(.separator())
 
         let ratings = Set(photos.map { $0.rating ?? 0 })
@@ -40,10 +39,6 @@ import LatentCore
         if let sequence = model.activeSequence, sequence.smartFilters == nil {
             menu.add("Remove from Sequence", enabled: single && editable && !model.isSaving) { model.removeSelectedFromSequence() }
         }
-        menu.addItem(.separator())
-
-        menu.add("Copy Develop Settings", enabled: single && model.canCopySettings) { model.copySettings() }
-        menu.add("Paste Develop Settings", enabled: model.canPasteSettings) { model.pasteSettings() }
         menu.addItem(.separator())
 
         menu.add("Find Similar Photos", enabled: single) { model.findSimilar() }

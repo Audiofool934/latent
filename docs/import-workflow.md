@@ -64,7 +64,7 @@ Copies never replace a different existing file.
 Local copies are checked by SHA-256; CloudDrive copies additionally require a matching cloud hash and size before they are marked verified.
 Only one file is copied at a time, and a pending cloud confirmation stops further copying until resumed.
 A larger file gets more time for its confirmation: 90 seconds, and 90 more for every 32 MiB.
-The upload runs in the background, so new photos can be rated and developed from the local originals meanwhile.
+The upload runs in the background, so new photos can be viewed at full resolution and rated from the local originals meanwhile.
 This limits unconfirmed uploads on a Mac with little free disk space.
 The source file is always preserved; archiving does not delete card contents or clear CloudDrive's cache.
 
@@ -88,7 +88,7 @@ A photo and its companion files leave together, or all of them stay.
 The batch lists the files that stay and the reason.
 When CloudDrive2 does not answer, nothing more is moved.
 
-The photo keeps its catalog identity, so its ratings, captions, Sequences, and develop settings stay attached.
+The photo keeps its catalog identity, so its ratings, captions, flags, and Sequences stay attached.
 From then on, Latent reads it from the cloud copy.
 The space is free only after the user empties the Trash.
 A batch archived to a disk does not offer this action.

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from posixpath import commonpath
 from typing import Any
@@ -16,7 +17,7 @@ from uuid import UUID, uuid4
 
 from .archive_copies import ArchiveCopies, ArchivedEditingSource
 from .errors import ConfigurationError
-from .filesystem import FilesystemEditingSource
+from .filesystem import FilesystemEditingSource, LocalCopySource
 from .folder_output import copy_finished_photo
 from .folder_output import destination as output_destination
 from .locations import LocationsStore, check_folder, contained_path
@@ -138,6 +139,8 @@ class EditingManager:
         self.files_dir = files_dir.expanduser().resolve() if files_dir is not None else None
         self.cloud = cloud or EditingCloud()
         self.locations = locations
+        # Finds a verified copy of a cloud original that viewing already brought to this Mac.
+        self.local_copy: Callable[[dict[str, Any]], Path | None] = lambda _item: None
         self.verification_timeout = verification_timeout
         self.verification_interval = verification_interval
         if locations:
@@ -418,9 +421,7 @@ class EditingManager:
             if source.asset.fingerprint != item["fingerprint"]:
                 raise ConfigurationError(f"Archive file changed since indexing: {item['name']}")
             destination = folder / item["local_path"]
-            item["original_hashes"] = self._download_file(
-                source, destination, batch, track_progress=True
-            )
+            item["original_hashes"] = self._copy_original(item, source, destination, batch)
             for sidecar in provider.sidecars(item["remote_path"]):
                 sidecar_source = provider.source(sidecar)
                 target = (
@@ -436,6 +437,19 @@ class EditingManager:
             self._checkpoint(batch)
         batch.update(status="ready", error=None)
         self._checkpoint(batch)
+
+    def _copy_original(
+        self, item: dict[str, Any], source: Any, destination: Path, batch: dict[str, Any]
+    ) -> dict[str, str]:
+        if (copy := self.local_copy(item)) is not None:
+            expected = getattr(source, "expected_hashes", source.asset.file_hashes)
+            local = LocalCopySource(copy, source.asset, expected)
+            try:
+                return self._download_file(local, destination, batch, track_progress=True)
+            except (OSError, ConfigurationError):
+                # The copy left the cache meanwhile. The archive still has the original.
+                self._checkpoint(batch)
+        return self._download_file(source, destination, batch, track_progress=True)
 
     def original_source(self, item: dict) -> Any:
         """Where to read an original: its folder, a verified archive copy, or the cloud."""

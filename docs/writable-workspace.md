@@ -26,14 +26,10 @@ Schema 3 在现有 `photo_annotations` 表中增加 `flag` 字段。
 
 ## Develop settings
 
-Schema 6 新增 `photo_develops` 表，每张照片最多保存一份显影设置。
-记录包含档案引用、fingerprint、文件名、版本化的 `recipe_json` 和 `updated_at`，不包含任何像素。
-设置回到相机原始状态时，对应记录会被删除。
-裁剪和拉直保存在 `recipe_json` 的 `crop` 字段中，数值是照片宽高的比例和角度，与分辨率无关。
-含裁剪的设置写成 recipe 版本 2，没有裁剪的设置仍是版本 1；旧版本 Latent 会明确拒绝版本 2，不会悄悄丢掉裁剪。
-表结构没有变化，不需要升级 workspace。
-保存时必须提供上次读取的 `updated_at`；如果其他客户端已经修改，保存会被拒绝，不会静默覆盖。
-导出文件的 `develops` 字段包含全部设置，导入旧版本文件时该字段可以缺失。
+Schema 6 新增 `photo_develops` 表，用于保存照片的显影设置。
+Latent 已不再提供 RAW 编辑，因此不会读取其中的内容，也不会写入新记录。
+保留这张表，是为了让已经升级的 workspace 可以照常打开，已有记录也不会丢失。
+导出文件的 `develops` 字段原样包含这些记录，导入时也原样写回；导入旧版本文件时该字段可以缺失。
 升级会在首次打开 workspace 时自动完成；旧版本代码不能再打开升级后的 workspace，升级前可以先运行 `latent workspace-backup`。
 
 ## Sequence folder hierarchy

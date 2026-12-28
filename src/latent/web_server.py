@@ -45,7 +45,7 @@ from .embeddinggemma import (
     load_runtime_config,
 )
 from .errors import CloudUnavailableError, ConfigurationError
-from .filesystem import LocalCopySource, range_source
+from .filesystem import FilesystemRangeSource, LocalCopySource, range_source
 from .filters import matching_ids, photo_filters
 from .gemini import (
     GEMINI_STORE_NAME,
@@ -59,6 +59,7 @@ from .ingest import FolderIndexer
 from .locations import LocationsStore, row_asset
 from .models import RemoteAsset
 from .originals import OriginalsCache
+from .pictures import EmbeddedPictureSource, FullPictures
 from .previews import PreviewFetcher
 from .search import SemanticSearch, VectorIndex
 from .search_history import SearchHistory
@@ -91,7 +92,6 @@ _IMPORT_PATH = re.compile(
 )
 _EMBEDDING_RUN_PATH = re.compile(r"^/api/embedding-runs/([a-f0-9-]+)/(start|resume|pause)$")
 _BACKEND_VALIDATE_PATH = re.compile(r"^/api/search-backends/([a-z0-9-]+)/validate$")
-_DEVELOP_PATH = re.compile(r"^/api/develop/(\d+)$")
 _MAX_JSON_BODY_BYTES = 64 * 1024
 
 
@@ -177,6 +177,8 @@ class LibraryServer(ThreadingHTTPServer):
                 self.workspace_dir, files_dir=editing_dir, locations=self.locations
             )
             self.originals = OriginalsCache(self.state_dir, self._open_original)
+            self.pictures = FullPictures(self.originals, self._local_original)
+            self.editing.local_copy = self.originals.local_path
             self.previews = PreviewFetcher(self.state_dir, self._open_preview_source)
             self.trash = PhotoTrash(self.locations)
             self.imports = ImportManager(self.locations)
@@ -191,6 +193,10 @@ class LibraryServer(ThreadingHTTPServer):
 
     def _open_original(self, record: dict[str, Any]) -> Any:
         """Read through CloudDrive's API where there is one; its mount can block for minutes."""
+        if whole := record.get("whole"):
+            return EmbeddedPictureSource(
+                self._open_original(whole), whole, record["offset"], record["size_bytes"]
+            )
         item = {**record, **self.locations.reference(record)}
         failure = None
         if (item["source"].get("folder") or {}).get("cloud"):
@@ -205,6 +211,16 @@ class LibraryServer(ThreadingHTTPServer):
             return self.editing.original_source(item).source(record["remote_path"])
         except ConfigurationError as error:
             raise failure or error from None
+
+    def _local_original(self, record: dict[str, Any]) -> Path | None:
+        """The original itself, when it is on a disk of this Mac and still the indexed file."""
+        try:
+            source = self.locations.reference(record)["source"]
+            if not source.get("folder") or source["folder"].get("cloud"):
+                return None
+            return FilesystemRangeSource(source, self._catalog_asset(record)).path
+        except (OSError, ValueError, ConfigurationError):
+            return None
 
     def in_cloud(self, record: dict[str, Any]) -> bool:
         """Whether opening the original means a download, so that starting early helps."""
@@ -505,15 +521,13 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                 self._serve_curator(int(match.group(1)), parse_qs(parsed.query))
             elif parsed.path == "/api/curator/motifs":
                 self._serve_curator_motifs(parse_qs(parsed.query))
-            elif parsed.path == "/api/develop/originals":
+            elif parsed.path == "/api/originals":
                 self._serve_originals(parse_qs(parsed.query))
             elif parsed.path == "/api/originals/selection":
                 self._require_search_access()
                 self._send_selection()
             elif parsed.path == "/api/previews":
                 self._serve_previews(parse_qs(parsed.query))
-            elif match := _DEVELOP_PATH.fullmatch(parsed.path):
-                self._serve_develop(int(match.group(1)))
             elif parsed.path == "/api/editing":
                 self._send_json({"batches": self.server.editing.batches()})
             elif parsed.path == "/api/trash":
@@ -822,14 +836,12 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                     exports=payload.get("exports"),
                 )
                 self._send_json({"batch": batch})
-            elif method == "POST" and parsed.path == "/api/develop/originals":
+            elif method == "POST" and parsed.path == "/api/originals":
                 self._request_originals(self._read_json_body())
             elif method == "POST" and parsed.path == "/api/originals/selection":
                 self._download_selection(self._read_json_body())
             elif method == "POST" and parsed.path == "/api/previews":
                 self._request_previews(self._read_json_body())
-            elif method == "PUT" and (match := _DEVELOP_PATH.fullmatch(parsed.path)):
-                self._save_develop(int(match.group(1)), self._read_json_body())
             elif method == "PATCH" and parsed.path == "/api/annotations":
                 self._annotate(self._read_json_body())
             elif method == "POST" and parsed.path == "/api/sequence-folders":
@@ -1025,7 +1037,6 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
         with WorkspaceStore(self.server.workspace_dir) as workspace:
             identities = [(asset["provider"], asset["remote_path"]) for asset in assets]
             annotations = workspace.annotations(identities)
-            developed = {(d["provider"], d["remote_path"]) for d in workspace.develops(identities)}
         by_identity = {(a["provider"], a["remote_path"]): a for a in annotations}
         result = []
         for asset in assets:
@@ -1036,7 +1047,6 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                     "rating": annotation.get("rating", 0),
                     "caption": annotation.get("caption", ""),
                     "flag": annotation.get("flag", "unmarked"),
-                    "developed": (asset["provider"], asset["remote_path"]) in developed,
                 }
             )
         return result
@@ -1063,37 +1073,6 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
             for record in records
         ]
 
-    def _serve_develop(self, asset_id: int) -> None:
-        self._require_search_access()
-        record = self._selected_records({"asset_ids": [asset_id]})[0]
-        with WorkspaceStore(self.server.workspace_dir) as workspace:
-            saved = workspace.develops([(record["provider"], record["remote_path"])])
-        self._send_develop(record, saved[0] if saved else None)
-
-    def _save_develop(self, asset_id: int, payload: dict[str, Any]) -> None:
-        fields = {"recipe", "expected_updated_at", "expected"}
-        _validate_json_keys(payload, allowed=fields, required=fields)
-        records = self._selected_records({"asset_ids": [asset_id]})
-        self._validate_annotation_targets(payload["expected"], records)
-        record = records[0]
-        asset = WorkspaceAsset(
-            provider=record["provider"], remote_path=record["remote_path"],
-            fingerprint=record["fingerprint"], name=record["name"],
-        )
-        with WorkspaceStore(self.server.workspace_dir) as workspace:
-            saved = workspace.save_develop(
-                asset, payload["recipe"], expected_updated_at=payload["expected_updated_at"]
-            )
-        self._send_develop(record, saved)
-
-    def _send_develop(self, record: dict[str, Any], saved: dict[str, Any] | None) -> None:
-        self._send_json({
-            "asset_id": record["id"],
-            "recipe": saved["recipe"] if saved else None,
-            "updated_at": saved["updated_at"] if saved else None,
-            "data_id": self.server.service_info["data_id"],
-        })
-
     def _request_originals(self, payload: dict[str, Any]) -> None:
         fields = {"asset_ids", "expected_data_id"}
         _validate_json_keys(payload, allowed=fields, required=fields)
@@ -1101,7 +1080,7 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
         ids = _optional_ids(payload, maximum=4)
         # No photo at all stops the current copy, whose finished part stays for later.
         records = self._selected_records(payload) if ids else []
-        self.server.originals.request(records)
+        self.server.pictures.request(records)
         self._send_originals(records)
 
     def _download_selection(self, payload: dict[str, Any]) -> None:
@@ -1153,7 +1132,7 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
 
     def _send_originals(self, records: list[dict[str, Any]]) -> None:
         self._send_json({
-            "originals": [self.server.originals.status(record) for record in records],
+            "originals": [self.server.pictures.status(record) for record in records],
             "data_id": self.server.service_info["data_id"],
         })
 

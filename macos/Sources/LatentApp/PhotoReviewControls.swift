@@ -42,12 +42,10 @@ struct PhotoReviewBar: View {
                     .disabled(!editable || rating == 0).opacity(rating == 0 ? 0 : 1).accessibilityHidden(rating == 0)
             }
             HStack(spacing: 0) {
-                icon("Pick selection", symbol: "flag.fill", color: flag == .pick ? .green : .secondary, width: 27) {
-                    model.flagSelection(.pick)
-                }.help("Pick (Q)")
-                icon("Reject selection", symbol: "xmark.circle.fill", color: flag == .reject ? .red : .secondary, width: 27) {
-                    model.flagSelection(.reject)
-                }.help("Reject (R); clears a Pick first")
+                mark("Pick selection", symbol: "flag", color: .green, isSet: flag == .pick) { model.flagSelection(.pick) }
+                    .help("Pick (Q)")
+                mark("Reject selection", symbol: "xmark.circle", color: .red, isSet: flag == .reject) { model.flagSelection(.reject) }
+                    .help("Reject (R); clears a Pick first")
                 icon("Clear selection flag", symbol: "minus.circle", width: 27) { model.flagSelection(.unmarked) }
                     .disabled(flag == .unmarked).opacity(flag == .unmarked ? 0 : 1).accessibilityHidden(flag == .unmarked)
             }.disabled(!editable)
@@ -66,11 +64,6 @@ struct PhotoReviewBar: View {
             }
             Spacer(minLength: 0)
             icon("Find similar", symbol: "photo.badge.magnifyingglass") { model.findSimilar() }
-            icon("Develop", symbol: "slider.horizontal.3", color: model.developing ? .accentColor : .secondary) {
-                model.toggleDeveloping()
-            }
-            .help("Develop this RAW photo (D)")
-            .disabled(!single || photo?.isRAW != true).accessibilityIdentifier("develop-photo")
             icon("Edit in PhotoLab", symbol: "arrow.up.forward.app") { model.beginEditing() }
                 .disabled(model.editingBusy || !editable || model.batches.contains(where: \.transferring))
                 .accessibilityIdentifier("edit-in-photolab")
@@ -166,6 +159,13 @@ struct PhotoReviewBar: View {
     }
 
     private var separator: some View { Divider().frame(height: 23) }
+
+    /// A flag that is set has a filled symbol on a ground of its own color, so its color is not the only sign.
+    private func mark(_ label: String, symbol: String, color: Color, isSet: Bool, action: @escaping () -> Void) -> some View {
+        icon(label, symbol: isSet ? symbol + ".fill" : symbol, color: isSet ? color : .secondary, width: 30, action: action)
+            .background(isSet ? color.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: LatentStyle.controlRadius))
+            .accessibilityValue(isSet ? "On" : "Off").accessibilityAddTraits(isSet ? .isSelected : [])
+    }
 
     private func icon(_ label: String, symbol: String, color: Color = .secondary,
                       size: CGFloat = 14, width: CGFloat = 30, action: @escaping () -> Void) -> some View {

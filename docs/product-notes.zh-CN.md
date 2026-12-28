@@ -93,7 +93,8 @@ Latent 解决的是档案被动沉睡的问题。
 ## Product thesis
 
 Latent 不是另一个备份客户端或通用相册管理器。
-2026 年 12 月起，RAW 编辑成为产品的一部分：原生客户端提供 Develop 视图，见[原生客户端文档](native-macos.md#develop-view)。
+2026 年 12 月 28 日确定：Latent 不做照片编辑，裁剪、调色和降噪都交给 DxO PhotoLab。
+Latent 负责本地与云端 RAW 的预览，以及星级、Pick 和 Reject 这一轮初选，见[原生客户端文档](native-macos.md#full-resolution)。
 它是一层建立在可信摄影档案之上的个人工作空间：
 
 1. 快速看见整个档案，而不必先下载原片。
@@ -120,7 +121,7 @@ AI 不以聊天窗口作为主要形态。
 1. **Discover**：按日期、地点、相机、镜头、评分、颜色、主体或自然语言检索。
 2. **Understand**：查看照片之间的时间、视觉与语义关系，以及关系成立的依据。
 3. **Sequence**：把照片编排成一个可命名、可注释、可迭代的视觉序列。
-4. **Act**：在 Develop 视图中调整 RAW 并导出、在 DxO 中打开 RAW、在 Finder 中定位、导出选片或生成派生作品。
+4. **Act**：在 DxO 中打开 RAW、在 Finder 中定位、导出选片或生成派生作品。
 
 ## Data architecture
 

@@ -258,34 +258,6 @@ struct AnnotationPersistenceTests {
         #expect(AnnotationProtocol.fixture.withLock { $0.photos[2]?.flag } == .pick)
     }
 
-    @Test func developKeysCloseTheInnermostPanelFirst() async throws {
-        let model = try await makeModel()
-        defer { cleanup(model) }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let keyboard = GalleryKeyboard.KeyboardView(model: model)
-        defer {
-            keyboard.stop()
-            window.close()
-        }
-        window.contentView = keyboard
-        func press(_ text: String, code: UInt16) throws -> Bool {
-            keyboard.handleKey(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text,
-                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
-        }
-        #expect(try press("d", code: 2))
-        #expect(model.developing && model.previewPhoto != nil && model.develop.photo?.id == model.previewPhoto?.id)
-        model.develop.showingExport = true
-        // Rating and paging keys wait until the panel closes.
-        #expect(try !press("5", code: 23))
-        #expect(try press("\u{1b}", code: 53))
-        #expect(!model.develop.showingExport && model.developing)
-        #expect(try press("\u{1b}", code: 53))
-        #expect(!model.developing && model.previewPhoto != nil && model.develop.photo == nil)
-    }
-
     @Test func previewGesturesPreserveWindowShortcutsAndTextEntry() async throws {
         let model = try await makeModel()
         defer { cleanup(model) }

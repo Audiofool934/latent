@@ -1,6 +1,5 @@
 import AppKit
 import LatentCore
-import LatentDevelop
 import Observation
 import OSLog
 import UniformTypeIdentifiers
@@ -111,22 +110,23 @@ final class LibraryModel {
             cancelPreviewNavigation()
             preloadPreviews(after: oldValue)
             if previewPhoto == nil {
-                developing = false
                 previewScope = nil
-                previewZoom = 1
+                previewZoom = .fit
                 previewFocus = CGPoint(x: 0.5, y: 0.5)
-            } else if developing { updateDevelopedPhoto() }
+            }
         }
     }
     var isPreviewPaging = false
     var showingPhotoInfo = false {
         didSet { preferences.set(showingPhotoInfo, forKey: "showingPhotoInfo") }
     }
-    /// Downloads the RAW file of a cloud photo that stays on screen, so Develop opens sooner.
+    /// Downloads the full resolution of a cloud photo that stays on screen, so that 100% opens at once.
     var fetchesViewedOriginals: Bool {
         didSet { preferences.set(fetchesViewedOriginals, forKey: "fetchesViewedOriginals") }
     }
     let originalsDownload: OriginalsDownloadModel
+    /// Outlives the preview for a moment, so that opening it again shows the photo at once.
+    @ObservationIgnored let fullPictures = FullPictureStore()
     var photoInfoPositionReset = UUID()
     var showingPhotoCaption = false
     var previewPagingError: String?
@@ -150,16 +150,15 @@ final class LibraryModel {
     private var savingSequence = false
     var isSaving: Bool { savingSequence || organizationBusy || annotationQueue.isSaving }
     let annotationQueue: AnnotationQueue
-    let develop: DevelopModel
     var edits = EditHistory()
-    var copiedSettings: DevelopRecipe?
-    var pastingSettings = false
     /// Earlier and later places for Back and Forward.
     var backPlaces: [GalleryPlace] = []
     var forwardPlaces: [GalleryPlace] = []
     /// The photos that paging stays within, when a preview opened on several selected photos.
     var previewScope: [Int]?
-    var previewZoom: CGFloat = 1
+    var previewZoom = PreviewZoom.fit
+    /// The zoom that shows the open photo at 100%. The preview sets it, because it knows its own size.
+    var previewActualFactor = PreviewZoom.smallPhoto
     /// The spot in the photo at the center of the zoomed preview, in unit coordinates.
     @ObservationIgnored var previewFocus = CGPoint(x: 0.5, y: 0.5)
     var advancesAfterGrading: Bool {
@@ -170,9 +169,6 @@ final class LibraryModel {
     @ObservationIgnored weak var galleryLayout: (any GalleryLayoutSource)?
     /// Photos to select once a reload brings them back.
     @ObservationIgnored private var revealAfterReload: Set<Int> = []
-    var developing = false {
-        didSet { if oldValue != developing { updateDevelopedPhoto() } }
-    }
     var total = 0
     var nextOffset: Int?
     var errorMessage: String?
@@ -204,7 +200,6 @@ final class LibraryModel {
         self.service = connection
         annotationQueue = AnnotationQueue(client: client, service: connection, store: annotationStore)
         self.preferences = preferences
-        develop = DevelopModel(client: client, preferences: preferences)
         advancesAfterGrading = preferences.bool(forKey: "advancesAfterGrading")
         originalsDownload = OriginalsDownloadModel(client: client)
         fetchesViewedOriginals = preferences.object(forKey: "fetchesViewedOriginals") as? Bool ?? true
@@ -216,13 +211,7 @@ final class LibraryModel {
         annotationQueue.didSave = { [weak self] updated, drained, rating, caption, flag in
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
         }
-        develop.notify = { [weak self] in self?.showNotice($0) }
         originalsDownload.notify = { [weak self] in self?.showNotice($0) }
-        develop.didSave = { [weak self] id, developed in
-            guard let self, let index = position(of: id),
-                  (photos[index].developed ?? false) != developed else { return }
-            photos[index].developed = developed
-        }
     }
 
     /// The place of a photo in `photos`. Use it instead of a search, because views ask often.
@@ -531,7 +520,6 @@ final class LibraryModel {
                     // Only the photo that was open comes back in the preview, never its replacement.
                     if place.previewing, let photo = selectedPhoto, photo.id == place.selectedID {
                         previewPhoto = photo
-                        if place.developing { developing = true }
                     }
                 }
                 isLoading = false
@@ -951,7 +939,7 @@ final class LibraryModel {
             ($0.rating ?? 0) != ($1.rating ?? 0) || ($0.flag ?? .unmarked) != ($1.flag ?? .unmarked) || ($0.caption ?? "") != ($1.caption ?? "")
         }
         guard !changed.isEmpty else { return }
-        edits.record(EditStep(change: change(changed.map(\.0), changed.map(\.1)), dataID: dataID, stamp: EditClock.next()))
+        edits.record(EditStep(change: change(changed.map(\.0), changed.map(\.1)), dataID: dataID))
     }
 
     /// Text typed for a photo is kept when the person moves on without pressing Return.

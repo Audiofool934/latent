@@ -444,6 +444,8 @@ class WorkspaceStore:
     ) -> list[dict[str, Any]]:
         return self._photo_rows("photo_annotations", identities)
 
+    # Latent 0.x could save edit settings for a RAW photo. Editing moved to other apps, and the
+    # settings that exist stay readable: they are kept, exported and imported unchanged.
     def develops(
         self, identities: Sequence[tuple[str, str]] | None = None
     ) -> list[dict[str, Any]]:
@@ -451,40 +453,6 @@ class WorkspaceStore:
         for record in records:
             record["recipe"] = json.loads(record.pop("recipe_json"))
         return records
-
-    def save_develop(
-        self, asset: WorkspaceAsset, recipe: object, *, expected_updated_at: str | None
-    ) -> dict[str, Any] | None:
-        """Save develop settings, or remove them when they leave the photo as it was shot."""
-        from .develop import changes_photo, develop_recipe
-
-        _validate_asset(asset)
-        settings = develop_recipe(recipe)
-        try:
-            self.connection.execute("BEGIN IMMEDIATE")
-            current = self.develops([asset.identity])
-            if (current[0]["updated_at"] if current else None) != expected_updated_at:
-                raise ValueError(
-                    "These develop settings changed somewhere else. "
-                    "Save again to keep the settings on screen"
-                )
-            if changes_photo(settings):
-                self.connection.execute(
-                    """INSERT OR REPLACE INTO photo_develops(provider, remote_path, fingerprint,
-                                                             name, recipe_json, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    (*asset.identity, asset.fingerprint, asset.name,
-                     json.dumps(settings, sort_keys=True), utc_now()),
-                )
-            else:
-                self.connection.execute(
-                    "DELETE FROM photo_develops WHERE provider=? AND remote_path=?", asset.identity
-                )
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        return next(iter(self.develops([asset.identity])), None)
 
     def _photo_rows(
         self, table: str, identities: Sequence[tuple[str, str]] | None
@@ -965,8 +933,6 @@ def _validated_import_annotations(payload: Mapping[str, Any]) -> list[dict[str, 
 
 
 def _validated_import_develops(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-    from .develop import develop_recipe
-
     source = payload.get("develops", [] if payload["schema_version"] < 6 else None)
     if not isinstance(source, list):
         raise ValueError("workspace export develop settings must be a list")
@@ -974,6 +940,8 @@ def _validated_import_develops(payload: Mapping[str, Any]) -> list[dict[str, Any
     for row in source:
         if not isinstance(row, Mapping):
             raise ValueError("workspace export develop settings must be objects")
+        if not isinstance(row.get("recipe"), Mapping):
+            raise ValueError("a develop recipe must be an object")
         develop = {
             "provider": _required_text(row.get("provider"), "asset provider", maximum=120),
             "remote_path": _required_text(
@@ -984,7 +952,7 @@ def _validated_import_develops(payload: Mapping[str, Any]) -> list[dict[str, Any
             ),
             "name": _required_text(row.get("name"), "asset name", maximum=1024),
             "updated_at": _required_text(row.get("updated_at"), "develop time", maximum=120),
-            "recipe": develop_recipe(row.get("recipe")),
+            "recipe": dict(row["recipe"]),
         }
         identity = develop["provider"], develop["remote_path"]
         if identity in result:

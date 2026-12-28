@@ -359,3 +359,29 @@ def test_flags_migrate_from_v2_and_round_trip_independently_of_stars(tmp_path: P
         restored.merge_import(payload)
         assert restored.annotations()[0]["flag"] == "unmarked"
         assert restored.annotations()[0]["rating"] == 4
+
+
+def test_saved_edit_settings_from_an_earlier_version_are_kept(tmp_path: Path) -> None:
+    """Latent no longer edits photos, but it must not lose settings that someone saved."""
+    recipe = {"version": 2, "exposure": 0.5, "crop": {"x": 0.4, "angle": -3.2}}
+    row = ("cloud", "/archive/one.ARW", "fingerprint-1", "one.ARW", json.dumps(recipe), "then")
+    with WorkspaceStore(tmp_path / "source") as store, store.connection:
+        store.connection.execute("INSERT INTO photo_develops VALUES (?, ?, ?, ?, ?, ?)", row)
+    with WorkspaceStore(tmp_path / "source") as store:
+        assert store.status()["develops"] == 1
+        payload = json.loads(json.dumps(store.export_payload()))
+    assert payload["develops"][0]["recipe"] == recipe
+    with WorkspaceStore(tmp_path / "target") as store:
+        assert store.merge_import(payload).imported == 1
+        assert store.merge_import(payload).unchanged == 1
+        assert store.develops() == payload["develops"]
+        changed = json.loads(json.dumps(payload))
+        changed["develops"][0]["recipe"]["exposure"] = 1
+        assert store.merge_import(changed).conflicts == 1
+        changed["develops"][0]["recipe"] = "bright"
+        with pytest.raises(ValueError, match="recipe must be an object"):
+            store.merge_import(changed)
+        legacy = {key: value for key, value in payload.items() if key != "develops"}
+        with pytest.raises(ValueError, match="develop settings must be a list"):
+            store.merge_import(legacy)
+        assert store.merge_import({**legacy, "schema_version": 5}).imported == 0

@@ -1,7 +1,5 @@
 import AppKit
 import LatentCore
-import LatentDevelop
-import Metal
 import SwiftUI
 import Testing
 @testable import LatentApp
@@ -12,51 +10,47 @@ import Testing
 ///
 ///     LATENT_BENCHMARK_URL=http://127.0.0.1:8897 scripts/test-macos.sh --filter InteractionBenchmarks
 ///
-/// `LATENT_BENCHMARK_RAW_URL` is a library whose first photos are RAW files. The develop view asks its
-/// service for the originals, so do not use the library you work with.
+/// `LATENT_BENCHMARK_RAW_URL` is a library whose first photos are RAW files. The preview asks its
+/// service for their full resolution, so do not use the library you work with.
 @MainActor @Suite(.serialized)
 struct InteractionBenchmarks {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LATENT_BENCHMARK_RAW_URL"] != nil))
-    func develop() async throws {
+    func fullResolution() async throws {
         let address = try #require(ProcessInfo.processInfo.environment["LATENT_BENCHMARK_RAW_URL"].flatMap(URL.init(string:)))
         let model = LibraryModel(client: try LibraryClient(baseURL: address), preferences: MemoryPreferences())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 1000), styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: LibraryView(model: model))
+        defer { window.contentView = nil; window.close() }
         await model.start()
         try await wait { !model.isLoading && !model.photos.isEmpty }
-        model.selectPhoto(model.photos[0].id)
-        model.previewSelection()
-        let view = DevelopWindow(model, size: CGSize(width: 1440, height: 900))
-        defer { view.close() }
-
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: DevelopRenderer.pixelFormat, width: 64, height: 64, mipmapped: false)
-        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
-        descriptor.storageMode = .private
-        let texture = try #require(DevelopRenderer.device?.makeTexture(descriptor: descriptor))
+        // A cloud photo would measure the connection.
+        let first = try #require(model.photos.firstIndex { $0.provider != "cloud" })
+        model.selectPhoto(model.photos[first].id)
 
         func show(_ change: () -> Void) async throws -> Double {
             let start = ContinuousClock.now
             change()
             try await wait {
-                model.develop.hasDrawn && model.develop.photo?.id == model.previewPhoto?.id
-                    && (view.canvas?.lastFrame?.photoFrame.width ?? 0) > 100
+                settle(window)
+                guard let photo = model.previewPhoto, let canvas = find(PhotoPreviewCanvas.self, in: window.contentView) else { return false }
+                return canvas.photoID == photo.id && canvas.showsFullResolution
             }
-            // Drawing takes turns, so this returns after the frame for the screen is complete.
-            let frame = try #require(view.canvas?.lastFrame), renderer = try #require(model.develop.renderer)
-            try renderer.render(frame, to: texture)
             return start.duration(to: .now) / .milliseconds(1)
         }
-        report("develop: open the first RAW photo", [try await show { model.developing = true }])
-        var waits: [Double] = []
-        let count = min(4, model.photos.count)
-        for offset in Array(repeating: 1, count: count - 1) + Array(repeating: -1, count: count - 1) {
-            try await Task.sleep(for: .milliseconds(1500))
-            waits.append(try await show { model.movePreview(by: offset) })
+        report("full resolution: open the first photo", [try await show { model.previewSelection() }])
+        report("full resolution: 100%", [time { model.toggleCloseUp(); settle(window) }])
+        let count = min(5, model.photos.count - first)
+        for pause in [1000, 0] {
+            var waits: [Double] = []
+            for offset in Array(repeating: 1, count: count - 1) + Array(repeating: -1, count: count - 1) {
+                try await Task.sleep(for: .milliseconds(pause))
+                waits.append(try await show { model.movePreview(by: offset) })
+            }
+            report("full resolution: next photo, \(pause) ms on each", waits)
+            print("BENCH", "each", waits.map { String(format: "%.0f", $0) }.joined(separator: " "), separator: "\t")
         }
-        report("develop: next RAW photo, 1.5 s on each", waits)
-        print("BENCH", "each", waits.map { String(format: "%.0f", $0) }.joined(separator: " "), separator: "\t")
-        // Straight through to the last photo.
-        for _ in 0..<count - 2 { model.movePreview(by: 1); try await Task.sleep(for: .milliseconds(80)) }
-        report("develop: the last of several quick steps", [try await show { model.movePreview(by: 1) }])
         model.shutdownService()
     }
 

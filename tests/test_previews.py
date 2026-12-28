@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 from cloud_drive import FakeCloudDrive
-from test_develop import wait_until
 from test_folder_workflow import image, records, scan, setup_library
 from test_import_workflow import jpeg_bytes
 from test_web_server import _get_json, _request_json, _running_server
+from waiting import wait_until
 
 from latent.models import PreviewLocation, ProbeResult, RemoteAsset
 from latent.previews import PreviewFetcher
@@ -152,9 +152,8 @@ def test_service_restores_a_preview_from_the_local_original(tmp_path: Path, monk
     with _running_server(locations.state_dir, workspace_dir=locations.path.parent) as base:
         identity, _ = _get_json(f"{base}/health")
         body = {"asset_ids": [photo["id"]], "expected_data_id": identity["data_id"]}
-        _request_json(f"{base}/api/develop/originals", method="POST", payload=body)
-        wait_until(lambda: _get_json(f"{base}/api/develop/originals?ids={photo['id']}")[0][
-            "originals"][0]["status"] == "ready")
+        _request_json(f"{base}/api/originals/selection", method="POST", payload=body)
+        wait_until(lambda: _get_json(f"{base}/api/originals/selection")[0]["ready"] == 1)
         # With the copy on this Mac, the source folder is not needed.
         moved = original.rename(tmp_path / "elsewhere")
         _request_json(f"{base}/api/previews", method="POST", payload=body)

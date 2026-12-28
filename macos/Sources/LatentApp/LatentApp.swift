@@ -50,9 +50,7 @@ struct LatentApp: App {
                 .frame(minWidth: 960, minHeight: 640)
                 .task {
                     delegate.stopService = { model.shutdownService() }
-                    delegate.hasUndurableEdits = { model.annotationQueue.hasUndurableEdits || model.develop.hasUnsavedEdits }
-                    delegate.isDeveloping = { model.develop.isBusy }
-                    delegate.finishDeveloping = { await model.develop.finishWork() }
+                    delegate.hasUndurableEdits = { model.annotationQueue.hasUndurableEdits }
                     await model.start()
                 }
         }
@@ -102,12 +100,7 @@ struct LatentApp: App {
                 Divider()
                 Button("Open Preview") { model.previewSelection() }
                     .disabled(model.selectedPhoto == nil)
-                Button(model.developing ? "Close Develop" : "Develop") { model.toggleDeveloping() }
-                    .disabled(!model.developing && (model.selectedPhoto?.isRAW != true || model.showingSequences))
-                Button("Export Photo…") { model.develop.showingExport = true }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-                    .disabled(!model.developing || !model.develop.canEdit)
-                Toggle("Download RAW of Viewed Cloud Photos", isOn: $model.fetchesViewedOriginals)
+                Toggle("Download Full Resolution of Viewed Cloud Photos", isOn: $model.fetchesViewedOriginals)
                 Button(model.showingPhotoInfo ? "Hide Photo Info" : "Show Photo Info") { model.showingPhotoInfo.toggle() }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing || model.showingCurator || model.showingMotifs)
@@ -129,8 +122,6 @@ struct LatentApp: App {
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopService: (() -> Void)?
     var hasUndurableEdits: (() -> Bool)?
-    var isDeveloping: (() -> Bool)?
-    var finishDeveloping: (() async -> Void)?
 
     func undo(_ model: LibraryModel) { if !editsText("undo:") { model.undoLastEdit() } }
     func redo(_ model: LibraryModel) { if !editsText("redo:") { model.redoLastEdit() } }
@@ -144,13 +135,7 @@ struct LatentApp: App {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard hasUndurableEdits?() == true || isDeveloping?() == true else { return .terminateNow }
-        // Develop edits save shortly after a change, and an export takes seconds, so quitting waits.
-        Task {
-            await finishDeveloping?()
-            sender.reply(toApplicationShouldTerminate: hasUndurableEdits?() != true || confirmLosingEdits())
-        }
-        return .terminateLater
+        hasUndurableEdits?() != true || confirmLosingEdits() ? .terminateNow : .terminateCancel
     }
 
     private func confirmLosingEdits() -> Bool {

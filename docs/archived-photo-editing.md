@@ -33,6 +33,7 @@ Existing output files are never replaced: identical content can be reused, while
 
 1. Select photos from the library, Starred, search, or a Sequence using Cmd-click or Shift-click.
 2. Choose **Edit in PhotoLab** and wait for the working copies to finish downloading or copying.
+   An original that is already in the local originals cache is copied from there, after its checksum matches.
 3. Edit them in PhotoLab and export finished JPEG, HEIC, TIFF, or PNG files into the working folder or a subfolder.
 4. Save PhotoLab `.dop` sidecars to keep the editing settings locally.
 5. Return to **Editing** and choose **Review finished photos**.

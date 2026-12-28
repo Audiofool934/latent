@@ -21,11 +21,6 @@ struct PhotoCommands: View {
         }.disabled(unavailable)
         Toggle("Auto-advance After Rating or Flagging  (A)", isOn: $model.advancesAfterGrading)
         Divider()
-        Button("Copy Develop Settings") { model.copySettings() }
-            .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(!model.canCopySettings)
-        Button("Paste Develop Settings") { model.pasteSettings() }
-            .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!model.canPasteSettings)
-        Divider()
         Button("Move to Trash…") { model.requestTrashSelection() }.disabled(!model.canTrashSelection || model.showingSequences)
     }
 }
@@ -55,10 +50,8 @@ struct ShortcutsView: View {
         ("Move", [("← →  W E", "Previous, next photo"), ("↑ ↓", "Photo above, below"), ("⇧ with an arrow", "Extend the selection"),
                   ("Home  End", "First, last loaded photo"), ("⌥← ⌥→", "Previous, next date"), ("⌘[  ⌘]", "Back, forward"),
                   ("⌘A", "Select all loaded photos"), ("Esc", "Close, or select one photo")]),
-        ("Look", [("Space", "Open or close the preview"), ("Z", "Zoom in, or fit"), ("⌘+  ⌘-  ⌘0", "Zoom in, out, fit"),
+        ("Look", [("Space", "Open or close the preview"), ("Z", "100% to check focus, or fit"), ("⌘+  ⌘-  ⌘0", "Zoom in, out, fit"),
                   ("⌘I", "Photo info"), ("⌥⌘1 to ⌥⌘5", "Show all, unmarked, picked, rejected, starred")]),
-        ("Develop", [("D", "Open or close Develop"), ("\\", "Show the photo before your edits"), ("C", "Crop"),
-                     ("⇧⌘C  ⇧⌘V", "Copy, paste settings"), ("↑ ↓ in a value", "Change it, with ⇧ for larger steps"), ("⇧⌘E", "Export")]),
     ]
 
     var body: some View {
@@ -66,7 +59,7 @@ struct ShortcutsView: View {
             Text("Keyboard shortcuts").font(.title2.weight(.semibold))
             HStack(alignment: .top, spacing: 36) {
                 column([0, 2])
-                column([1, 3])
+                column([1])
             }
             HStack {
                 Spacer()

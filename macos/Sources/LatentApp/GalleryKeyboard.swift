@@ -43,15 +43,6 @@ struct GalleryKeyboard: NSViewRepresentable {
                   !model.showingEditing, !model.showingPhotoCaption, !model.showingImports, !model.showingShortcuts,
                   model.sequenceEditor == nil,
                   !model.showingSequences else { return false }
-            if model.develop.showingExport {
-                // The export panel has no text field, so its keys arrive at this window.
-                switch event.keyCode {
-                case 53: model.develop.showingExport = false
-                case 36, 76: model.develop.confirmExport()
-                default: return false
-                }
-                return true
-            }
             return model.handleGalleryKey(event)
         }
 
@@ -86,20 +77,14 @@ extension LibraryModel {
         case "r": if !event.isARepeat { grade(flag: .reject, advancing: shift) }
         case "u": if !event.isARepeat { grade(flag: .unmarked, advancing: shift) }
         case "a": if !event.isARepeat { toggleAutoAdvance() }
-        case "d": if !event.isARepeat { toggleDeveloping() }
         case "z" where previewPhoto != nil: if !event.isARepeat { toggleCloseUp() }
         case "?": showingShortcuts = true
-        case "\\" where developing: develop.comparing.toggle()
-        case "c" where developing: develop.toggleCropping()
         case "w": stepPhoto(by: -1, extending: shift)
         case "e": stepPhoto(by: 1, extending: shift)
         default:
             switch event.keyCode {
             case 49: togglePreview()
-            case 36 where developing && develop.cropEditor != nil,
-                 53 where developing && develop.cropEditor != nil: develop.finishCropping()
             case 36: previewSelection()
-            case 53 where developing: developing = false
             case 53 where previewPhoto != nil: previewPhoto = nil
             case 53:
                 guard selectedIDs.count > 1, let selectedID else { return false }
@@ -161,32 +146,5 @@ extension LibraryModel {
     func toggleAutoAdvance() {
         advancesAfterGrading.toggle()
         showNotice(advancesAfterGrading ? "Auto-advance is on: rating or flagging opens the next photo" : "Auto-advance is off")
-    }
-
-    // MARK: Zoom
-
-    /// The same keys and menu items change the photo when one is open, and the thumbnails otherwise.
-    func zoomIn() { zoom(by: 1.5, thumbnails: 30) }
-    func zoomOut() { zoom(by: 1 / 1.5, thumbnails: -30) }
-
-    private func zoom(by factor: CGFloat, thumbnails: Double) {
-        if developing {
-            guard develop.canEdit, develop.cropEditor == nil else { return }
-            develop.zoom = max(1, develop.zoom * factor)
-        } else if previewPhoto != nil {
-            previewZoom = min(PhotoPreviewGeometry.maximumZoom, max(1, previewZoom * factor))
-        } else if !showingSequences { resizeThumbnails(by: thumbnails) }
-    }
-
-    func zoomToFit() {
-        if developing { develop.zoom = 1 } else { previewZoom = 1 }
-    }
-
-    /// Fit, or close enough to judge focus.
-    func toggleCloseUp() {
-        if developing {
-            guard develop.canEdit, develop.cropEditor == nil else { return }
-            develop.zoom = develop.zoom > 1 ? 1 : develop.fullSizeZoom
-        } else { previewZoom = previewZoom > 1 ? 1 : 2 }
     }
 }

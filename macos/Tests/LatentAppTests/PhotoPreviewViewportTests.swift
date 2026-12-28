@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import LatentCore
 import Metal
 import QuartzCore
 import Testing
@@ -110,8 +112,42 @@ struct PhotoPreviewGeometryTests {
     }
 }
 
+struct PreviewShapeTests {
+    @Test func aSharperPictureInAnotherShapeKeepsTheSpotInView() {
+        var geometry = PhotoPreviewGeometry(imageSize: CGSize(width: 1616, height: 1080), viewportSize: CGSize(width: 1200, height: 800))
+        geometry.zoomLimit = 40
+        geometry.setZoom(4)
+        geometry.focus = CGPoint(x: 0.3, y: 0.6)
+        geometry.replace(imageSize: CGSize(width: 7952, height: 5304))
+        #expect(geometry.zoom == 4)
+        #expect(abs(geometry.focus.x - 0.3) < 0.001 && abs(geometry.focus.y - 0.6) < 0.001)
+    }
+}
+
 @MainActor @Suite(.serialized)
 struct PhotoPreviewCanvasTests {
+    @Test(.enabled(if: PictureDecoder.isAvailable)) func actualPixelsLandOnThePixelsOfTheScreen() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LatentCanvas-\(UUID().uuidString).png")
+        let context = try #require(CGContext(data: nil, width: 1601, height: 1067, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let picture = try PictureDecoder.decode(PictureFile(url: url), fitting: CGSize(width: 400, height: 300))
+        let canvas = PhotoPreviewCanvas(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        canvas.configure(image: nil, picture: picture, photoID: 1, zoom: 1)
+        #expect(canvas.shownPixels == CGSize(width: 400, height: 267))
+        let actual = 1601 / canvas.geometry.fittedSize.width
+        canvas.closeZoom = actual
+        canvas.configure(image: nil, picture: picture, photoID: 1, zoom: actual, focus: CGPoint(x: 0.41, y: 0.37))
+        #expect(canvas.shownPixels == CGSize(width: 1601, height: 1067))
+        let frame = try #require(canvas.layer?.sublayers?.first?.frame)
+        #expect(frame.size == CGSize(width: 1601, height: 1067))
+        #expect(frame.minX == frame.minX.rounded() && frame.minY == frame.minY.rounded())
+        #expect(abs(canvas.geometry.focus.x - 0.41) < 0.001)
+    }
+
     private func image() throws -> CGImage {
         let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -244,7 +280,9 @@ struct PhotoPreviewCanvasTests {
         descriptor.usage = [.renderTarget, .shaderRead]
         descriptor.storageMode = .shared
         let texture = try #require(device.makeTexture(descriptor: descriptor))
-        let renderer = CARenderer(mtlTexture: texture, options: nil)
+        // On one queue, so that waiting for a later buffer waits for the drawing too.
+        let queue = try #require(device.makeCommandQueue())
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue])
         let root = CALayer()
         root.bounds = CGRect(x: 0, y: 0, width: 400, height: 400)
         root.position = CGPoint(x: 200, y: 200)
@@ -262,7 +300,7 @@ struct PhotoPreviewCanvasTests {
         renderer.addUpdate(renderer.bounds)
         renderer.render()
         renderer.endFrame()
-        let queue = try #require(device.makeCommandQueue()), buffer = try #require(queue.makeCommandBuffer())
+        let buffer = try #require(queue.makeCommandBuffer())
         buffer.commit()
         buffer.waitUntilCompleted()
         func color(_ x: Int, _ y: Int) -> [UInt8] {

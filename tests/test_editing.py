@@ -358,6 +358,37 @@ def test_partial_download_never_becomes_ready_and_can_resume_after_restart(tmp_p
         reopened.close()
 
 
+@pytest.mark.parametrize("copied", [b"original RAW bytes", b"damaged RAW bytes!", None])
+def test_a_copy_from_viewing_is_used_only_when_it_matches_the_archive(tmp_path, copied):
+    cloud = FakeCloud()
+    reads = []
+
+    class CountingSource(MemoryRangeSource):
+        def read_range(self, start, length):
+            reads.append(start)
+            return super().read_range(start, length)
+
+    original_source = cloud.source
+
+    def counting_source(path):
+        source = original_source(path)
+        return CountingSource(source.asset, source.data)
+
+    cloud.source = counting_source
+    copy = tmp_path / "copy.ARW"
+    if copied is not None:
+        copy.write_bytes(copied)
+    manager = EditingManager(tmp_path / "workspace", cloud=cloud)
+    manager.local_copy = lambda item: copy if item["name"] == "DSC001.ARW" else None
+    try:
+        batch = ready_batch(manager, cloud)
+        working = Path(batch["folder"]) / "DSC001.ARW"
+        assert working.read_bytes() == b"original RAW bytes"
+        assert bool(reads) == (copied != b"original RAW bytes")
+    finally:
+        manager.close()
+
+
 def test_duplicate_basenames_share_one_folder_without_overwriting(tmp_path):
     cloud = FakeCloud()
     cloud.bodies["/archive/older/DSC001.ARW"] = b"different RAW bytes"

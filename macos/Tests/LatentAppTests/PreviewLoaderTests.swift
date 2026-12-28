@@ -18,6 +18,13 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         var inCloud = true
         var previewRequests: [[Int]] = []
         var originalRequests: [[Int]] = []
+        /// Files that are on this Mac, or will be after `pollsUntilDownloaded` questions.
+        var files: [Int: String] = [:]
+        var downloads: [Int: String] = [:]
+        var hasEmbedded = false
+        var pollsUntilDownloaded = 2
+        var originalPolls = 0
+        var originalFailure: String?
         var selections: [[Int]] = []
         var selectionPolls = 0
         var selectionFails = false
@@ -63,9 +70,20 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 let state = fixture.failure != nil ? "failed" : ready ? "ready" : "loading"
                 return json(["previews": [["asset_id": id, "status": state, "error": fixture.failure ?? NSNull(),
                                            "preview_url": state == "ready" ? "/media/fetched" : NSNull(), "in_cloud": fixture.inCloud]]])
-            case "/api/develop/originals":
-                fixture.originalRequests.append(ids ?? [])
-                return json(["originals": []])
+            case "/api/originals":
+                let asked = ids ?? request.url!.query!.dropFirst(4).split(separator: ",").map { Int($0)! }
+                if let ids { fixture.originalRequests.append(ids); fixture.originalPolls = 0 }
+                else if !fixture.originalRequests.isEmpty { fixture.originalPolls += 1 }
+                let isRequested = !fixture.originalRequests.isEmpty
+                if isRequested, fixture.originalPolls >= fixture.pollsUntilDownloaded {
+                    fixture.files.merge(fixture.downloads) { $1 }
+                }
+                return json(["originals": asked.map { id -> [String: Any] in
+                    let path = fixture.files[id], failure = isRequested ? fixture.originalFailure : nil
+                    return ["asset_id": id, "status": path != nil ? "ready" : failure != nil ? "failed" : isRequested ? "downloading" : "missing",
+                            "path": path ?? NSNull(), "error": failure ?? NSNull(), "bytes_done": 10, "bytes_total": 40,
+                            "embedded": fixture.hasEmbedded ? ["offset": 0, "length": 1, "orientation": 1] : NSNull()]
+                }])
             case "/api/originals/selection":
                 if let ids { fixture.selections.append(ids); fixture.selectionPolls = 0 } else { fixture.selectionPolls += 1 }
                 let done = fixture.selectionPolls >= 2, failed = done && fixture.selectionFails
@@ -95,7 +113,8 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         let session = URLSession(configuration: configuration)
         client = try LibraryClient(baseURL: URL(string: "http://127.0.0.1:1")!, session: session)
         loader = PreviewLoader(timing: .init(previousPhoto: .milliseconds(120), settle: .milliseconds(20),
-                                             poll: .milliseconds(20), dwell: .milliseconds(60)),
+                                             decode: .milliseconds(5), poll: .milliseconds(20),
+                                             shortDwell: .milliseconds(60), dwell: .milliseconds(300)),
                                pipeline: ImagePipeline(session: session))
     }
 
@@ -108,8 +127,8 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
             """#.utf8))
     }
 
-    private func load(_ photo: Photo?, neighbors: [Photo] = [], fetchesOriginals: Bool = false) -> Task<Void, Never> {
-        Task { await loader.load(photo, neighbors: neighbors, client: client, dataID: "d", fetchesOriginals: fetchesOriginals) }
+    private func load(_ photo: Photo?, neighbors: [Photo] = []) -> Task<Void, Never> {
+        Task { await loader.load(photo, neighbors: neighbors, client: client, dataID: "d") }
     }
 
     private func waitUntil(line: Int = #line, _ condition: () -> Bool) async throws {
@@ -179,16 +198,112 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
         #expect(loader.isLarge && loader.sharpening == .idle)
     }
 
-    @Test func onlyARAWFileThatStaysOnScreenIsDownloaded() async throws {
-        let requests = { CloudProtocol.fixture.withLock { $0.originalRequests } }
-        await load(try photo(1)).value
-        await load(try photo(2, name: "B.JPG"), fetchesOriginals: true).value
-        CloudProtocol.fixture.withLock { $0.inCloud = false }
-        await load(try photo(3), fetchesOriginals: true).value
-        #expect(requests().isEmpty)
-        CloudProtocol.fixture.withLock { $0.inCloud = true }
-        await load(try photo(4), fetchesOriginals: true).value
-        #expect(requests() == [[4]])
+    // MARK: Full resolution
+
+    private func loadFull(_ photo: Photo?, neighbors: [Photo] = [], urgent: Bool = false, automatic: Bool = true) -> Task<Void, Never> {
+        Task {
+            await loader.loadFull(photo, neighbors: neighbors, client: client, dataID: "d",
+                                  request: .init(view: CGSize(width: 300, height: 200), isUrgent: urgent, isAutomatic: automatic))
+        }
+    }
+
+    private func withFile(_ body: (String) async throws -> Void) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LatentFull-\(UUID().uuidString).jpg")
+        try CloudProtocol.jpeg(width: 1200).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await body(url.path)
+    }
+
+    private var requests: [[Int]] { CloudProtocol.fixture.withLock { $0.originalRequests } }
+
+    @Test(.enabled(if: PictureDecoder.isAvailable)) func aPhotoOnThisMacOpensAtFullResolutionWithoutADownload() async throws {
+        try await withFile { path in
+            CloudProtocol.fixture.withLock { $0.files = [1: path, 2: path] }
+            await loadFull(try photo(1), neighbors: [try photo(2)]).value
+            #expect(loader.full == .ready && loader.photoID == 1 && loader.picture?.pixelSize == CGSize(width: 1200, height: 800))
+            #expect(loader.shownSize?.width == 1200 && requests.isEmpty)
+            // The next photo is ready before anybody pages to it, and shows at once.
+            #expect(loader.store.storedIDs == [1, 2])
+            let work = load(try photo(2))
+            try await waitUntil { loader.photoID == 2 }
+            #expect(loader.picture != nil && loader.full == .ready)
+            await work.value
+            #expect(loader.picture != nil)
+        }
+    }
+
+    @Test(.enabled(if: PictureDecoder.isAvailable)) func zoomingInDownloadsACloudPhotoAtOnceAndShowsProgress() async throws {
+        try await withFile { path in
+            CloudProtocol.fixture.withLock { $0.downloads = [1: path]; $0.pollsUntilDownloaded = 5 }
+            let started = ContinuousClock.now
+            let work = loadFull(try photo(1), urgent: true, automatic: false)
+            try await waitUntil { loader.full == .downloading(done: 10, total: 40, retrying: false) }
+            #expect(ContinuousClock.now - started < .milliseconds(290) && requests == [[1]])
+            await work.value
+            #expect(loader.full == .ready && loader.picture != nil)
+        }
+    }
+
+    @Test func aCloudPhotoDownloadsByItselfOnlyWhenItStaysOnScreen() async throws {
+        CloudProtocol.fixture.withLock { $0.originalFailure = "The drive is offline" }
+        // A setting turns it off.
+        await loadFull(try photo(1), automatic: false).value
+        #expect(loader.full == .waiting(bytes: 40) && requests.isEmpty)
+        // Paging on before the time is over asks for nothing.
+        let passing = loadFull(try photo(2))
+        try await Task.sleep(for: .milliseconds(100))
+        passing.cancel()
+        await passing.value
+        #expect(requests.isEmpty)
+        // A whole original is large, so the next photo has to wait until somebody looks at it.
+        await loadFull(try photo(5), neighbors: [try photo(6)]).value
+        #expect(requests == [[5]])
+        CloudProtocol.fixture.withLock { $0.originalRequests = [] }
+        // The camera's own picture is small, so it takes less patience than a whole original.
+        CloudProtocol.fixture.withLock { $0.hasEmbedded = true }
+        let started = ContinuousClock.now
+        await loadFull(try photo(3), neighbors: [try photo(4)]).value
+        #expect(ContinuousClock.now - started < .milliseconds(280) && requests == [[3, 4]])
+        #expect(loader.full == .failed("The drive is offline"))
+    }
+
+    @Test func aFailedDownloadKeepsThePreview() async throws {
+        CloudProtocol.fixture.withLock { $0.originalFailure = "The drive is offline" }
+        await load(try photo(1, available: true)).value
+        await loadFull(try photo(1), urgent: true).value
+        #expect(loader.full == .failed("The drive is offline") && loader.image?.width == 240 && loader.errorMessage == nil)
+    }
+
+    @Test func aFileThatIsNoPhotoIsAnErrorAndNotACrash() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LatentFull-\(UUID().uuidString).ARW")
+        try Data("not a photo".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        CloudProtocol.fixture.withLock { $0.files = [1: url.path]; $0.hasEmbedded = true }
+        await loadFull(try photo(1)).value
+        guard case .failed = loader.full else { Issue.record("The photo did not fail: \(loader.full)"); return }
+    }
+
+    @Test(.enabled(if: PictureDecoder.isAvailable)) func theStoreKeepsThePhotosThatPagingNeeds() async throws {
+        try await withFile { path in
+            let file = PictureFile(url: URL(fileURLWithPath: path)), view = CGSize(width: 300, height: 200)
+            let cost = try PictureDecoder.decode(file, fitting: view).cost
+            let store = FullPictureStore(budget: cost * 5 / 2)
+            let photos = try (1...4).map { try photo($0) }
+            store.want([1, 2])
+            _ = try await store.picture(photos[0], file: file, view: view)
+            _ = try await store.picture(photos[1], file: file, view: view, isAhead: true)
+            #expect(store.storedIDs == [1, 2])
+            store.want([2, 3])
+            #expect(store.hasRoom(for: photos[2]))
+            _ = try await store.picture(photos[2], file: file, view: view, isAhead: true)
+            #expect(store.storedIDs == [2, 3])
+            store.want([2, 3, 4])
+            #expect(!store.hasRoom(for: photos[3]))
+            // A photo that changed on disk is a different photo.
+            #expect(store.ready(photos[1]) != nil)
+            store.close(after: .milliseconds(10))
+            try await waitUntil { store.storedIDs.isEmpty }
+        }
     }
 
     @Test func aSelectionReportsItsProgressAndResult() async throws {
