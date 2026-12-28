@@ -162,9 +162,11 @@ final class RawPhoto {
             .concatenating(CGAffineTransform(rotationAngle: -angle * .pi / 180))
             .concatenating(CGAffineTransform(translationX: frame.midX, y: frame.midY))
         // The grading step is opaque everywhere, also beside a turned photo, so a mask cuts the photo out.
+        // Its soft edge uses only the alpha levels of the screen. In between, the pixels would glow.
+        let mask = CIImage.white.cropped(to: image.extent).transformed(by: placed)
         let cut = CIFilter.sourceInCompositing()
         cut.inputImage = image.clampedToExtent().transformed(by: placed, highQualityDownsample: true)
-        cut.backgroundImage = CIImage.white.cropped(to: image.extent).transformed(by: placed)
+        cut.backgroundImage = kernels.edgeMask.apply(extent: mask.extent, arguments: [mask]) ?? mask
         return cut.outputImage ?? image
     }
 
