@@ -13,7 +13,7 @@ from test_develop import wait_until
 
 from latent.errors import CloudUnavailableError, ConfigurationError
 from latent.originals import CHUNK_SIZE, OriginalsCache
-from latent.provider import CloudDriveRangeSource
+from latent.provider import STREAM_PIECE, CloudDriveCatalog, CloudDriveRangeSource
 from latent.storage import GIB
 
 
@@ -178,41 +178,99 @@ def test_a_broken_connection_continues_at_the_next_byte(cloud) -> None:
     assert drive.sent == len(data)
 
 
-@pytest.mark.parametrize("problem", ["expired link", "one connection only"])
-def test_a_refused_connection_is_tried_again(cloud, problem: str) -> None:
+def test_an_expired_link_is_renewed_during_a_download(cloud) -> None:
     drive, cache, item, data = cloud
-    if problem == "expired link":
-        # Links die once, after the first range arrived.
-        drive.drop_after = {0: 65_536}
-        original = drive._serve
+    # Links die once, after the first range arrived.
+    drive.drop_after = {0: 65_536}
+    original = drive._serve
 
-        def serve(handler) -> None:
-            original(handler)
-            drive._serve = original
-            drive.expire_links()
+    def serve(handler) -> None:
+        original(handler)
+        drive._serve = original
+        drive.expire_links()
 
-        drive._serve = serve
-    else:
-        drive.connection_limit = 1
+    drive._serve = serve
     cache.request([item])
     assert finished(cache, item) == data
-    assert drive.links == 2  # A refused link is renewed once, whatever the reason was.
+    assert drive.links == 2
 
 
-def test_connections_that_are_refused_in_turn_share_one_new_link(monkeypatch) -> None:
+def test_a_drive_with_one_connection_finishes_a_slow_download(cloud) -> None:
+    drive, cache, item, data = cloud
+    drive.connection_limit = 1
+    # Each chunk takes longer than all attempts of the connection that is refused.
+    drive.speed = 5 * 1024 * 1024
+    cache.request([item])
+    assert finished(cache, item) == data
+    assert drive.peak_connections == 1
+
+
+@pytest.fixture
+def source(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("latent.provider._load_device_token", lambda _: "token")
-    monkeypatch.setattr("latent.provider._BUSY_WAITS", (0.0,))
-    data = os.urandom(8)
+    monkeypatch.setattr("latent.provider._BUSY_WAITS", (0.05, 0.05))
+    data = os.urandom(3 * STREAM_PIECE)
     with FakeCloudDrive({"/1.ARW": data}) as drive:
-        source = CloudDriveRangeSource("/1.ARW", endpoint=drive.endpoint)
-        drive.connection_limit = 0
-        for start in (0, 4):
-            with pytest.raises(CloudUnavailableError):
-                source.read_range(start, 4)
-        assert drive.links == 2
-        drive.connection_limit = 1
-        assert source.read_range(0, 8) == data
-        assert drive.links == 2
+        yield drive, CloudDriveRangeSource("/1.ARW", endpoint=drive.endpoint), data
+
+
+def test_a_new_link_is_kept_while_the_drive_is_busy(source) -> None:
+    drive, source, data = source
+    drive.connection_limit = 0
+    for start in (0, 4):
+        with pytest.raises(CloudUnavailableError):
+            source.read_range(start, 4)
+    assert drive.links == 2
+    drive.connection_limit = 1
+    drive.speed = STREAM_PIECE
+    pieces = source.stream_range(0, len(data))
+    first = next(pieces)
+    with pytest.raises(CloudUnavailableError):
+        source.read_range(4, 4)
+    drive.speed = None
+    assert first + b"".join(pieces) == data
+    assert drive.links == 2
+
+
+def test_links_that_expire_soon_after_each_other_are_renewed(source) -> None:
+    drive, source, data = source
+    for links in (1, 2, 3):
+        assert source.read_range(0, 8) == data[:8]
+        assert drive.links == links
+        drive.expire_links()
+
+
+def test_a_resumed_copy_reports_its_saved_part_before_the_link_arrives(cache) -> None:
+    originals, sources = cache
+    data = os.urandom(2 * CHUNK_SIZE)
+    item, opening, proceed = record(1, data), threading.Event(), threading.Event()
+    sources[1] = Source(data)
+    folder = originals._path(item)
+    folder.parent.mkdir(parents=True)
+    folder.with_name("1.ARW.partial").write_bytes(data[:CHUNK_SIZE])
+    open_source = originals.open_source
+
+    def wait_for_cloud(item: dict) -> Source:
+        opening.set()
+        proceed.wait(5)
+        return open_source(item)
+
+    originals.open_source = wait_for_cloud
+    originals.request([item])
+    assert opening.wait(5)
+    assert originals.status(item)["status"] == "downloading"
+    assert originals.status(item)["bytes_done"] == CHUNK_SIZE
+    proceed.set()
+    assert finished(originals, item) == data
+
+
+def test_a_cloud_folder_error_is_one_readable_line(source) -> None:
+    drive, _, _ = source
+    drive.offline = True
+    catalog = CloudDriveCatalog(endpoint=drive.endpoint)
+    with pytest.raises(CloudUnavailableError) as error:
+        catalog.list_directory("/")
+    assert str(error.value) == "CloudDrive is not answering. Check its connection"
 
 
 def test_an_offline_cloud_is_reported_and_the_finished_part_is_kept(cloud) -> None:

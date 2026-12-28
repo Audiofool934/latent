@@ -20,7 +20,7 @@ from .filesystem import FilesystemEditingSource
 from .folder_output import copy_finished_photo
 from .folder_output import destination as output_destination
 from .locations import LocationsStore, check_folder, contained_path
-from .provider import CloudDriveCatalog, CloudDriveRangeSource
+from .provider import CloudDriveCatalog, CloudDriveRangeSource, cloud_client
 from .workspace import utc_now, write_workspace_export
 
 CHUNK_SIZE = 4 * 1024 * 1024
@@ -56,11 +56,8 @@ class EditingCloud:
         ]
 
     def _entries(self, parent: str):
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), parent) as client:
             return list(client.get_sub_files(parent, force_refresh=True))
-        finally:
-            client.close()
 
     def ensure_folder(self, parent: str, name: str) -> str:
         destination = str(PurePosixPath(parent) / name)
@@ -69,11 +66,8 @@ class EditingCloud:
             if not existing.isDirectory:
                 raise ConfigurationError(f"A file blocks the upload folder: {destination}")
             return destination
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             client.create_folder(parent, name)
-        finally:
-            client.close()
         if not any(e.name == name and e.isDirectory for e in self._entries(parent)):
             raise ConfigurationError(f"CloudDrive has not confirmed the folder: {destination}")
         return destination
@@ -88,41 +82,39 @@ class EditingCloud:
             if self.verified(destination, local.stat().st_size, expected):
                 return
             raise ConfigurationError(f"Upload exists but is not verified yet: {destination}")
-        client = CloudDriveCatalog()._client()
-        handle = 0
-        try:
-            handle = client.create_file(str(remote.parent), remote.name)
-            if handle <= 0:
-                raise ConfigurationError("CloudDrive could not create the upload")
-            offset = 0
-            with local.open("rb") as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                    if client.write_to_file(handle, offset, chunk) != len(chunk):
-                        raise ConfigurationError("CloudDrive did not accept the complete upload")
-                    offset += len(chunk)
-            if not client.close_file(handle):
-                raise ConfigurationError("CloudDrive could not close the upload")
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             handle = 0
-        finally:
-            if handle:
-                client.close_file(handle)
-            client.close()
+            try:
+                handle = client.create_file(str(remote.parent), remote.name)
+                if handle <= 0:
+                    raise ConfigurationError("CloudDrive could not create the upload")
+                offset = 0
+                with local.open("rb") as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        if client.write_to_file(handle, offset, chunk) != len(chunk):
+                            raise ConfigurationError(
+                                "CloudDrive did not accept the complete upload"
+                            )
+                        offset += len(chunk)
+                if not client.close_file(handle):
+                    raise ConfigurationError("CloudDrive could not close the upload")
+                handle = 0
+            finally:
+                if handle:
+                    client.close_file(handle)
 
     def verified(self, destination: str, size: int, expected: dict[str, str]) -> bool:
         remote = PurePosixPath(destination)
         entry = next((e for e in self._entries(str(remote.parent)) if e.name == remote.name), None)
         if entry is None or not entry.isCloudFile or entry.isLocal or int(entry.size) != size:
             return False
-        client = CloudDriveCatalog()._client()
-        try:
+        with cloud_client(CloudDriveCatalog()._client(), destination) as client:
             tasks = client.get_upload_file_list().uploadFiles
             if any(
                 task.destPath in {destination, str(remote.parent)} and task.statusEnum not in {5, 6}
                 for task in tasks
             ):
                 return False
-        finally:
-            client.close()
         hashes = {str(k): str(v).lower() for k, v in entry.fileHashes.items()}
         supported = set(hashes) & {"1", "2"}
         return bool(supported) and all(hashes[key] == expected[key] for key in supported)

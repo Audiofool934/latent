@@ -144,7 +144,7 @@ def test_nothing_leaves_while_the_cloud_is_unreachable(archived):
     manager.cloud.offline = True
     result = action(manager, batch, "release")
     assert result["status"] == "archived" and result["released"] == 0
-    assert "CloudDrive did not answer" in result["error"]
+    assert "The other originals stay on this Mac" in result["error"]
     assert len(snapshots(roots)) == 4 and not snapshots([trash])
     manager.cloud.offline = False
     result = action(manager, batch, "release")

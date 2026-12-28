@@ -1084,7 +1084,7 @@ class ImportManager:
             confirmed = self.cloud.verified(remote, item["size_bytes"], hashes)
         except Exception as error:  # One answer covers every file: nothing can be checked now.
             raise CloudUnavailableError(
-                f"CloudDrive did not answer, so the other originals stay on this Mac: {error}"
+                f"The other originals stay on this Mac. {error}"
             ) from error
         if not confirmed:
             raise ConfigurationError("The cloud copy could not be confirmed")
