@@ -29,7 +29,9 @@ extension LibraryModel {
         let contents = sequenceHierarchy.contents(of: folderID)
         let folders = contents.filter { if case .folder = $0 { true } else { false } }.count
         let sequences = contents.count - folders
-        return "\(folders) \(folders == 1 ? "folder" : "folders") · \(sequences) \(sequences == 1 ? "sequence" : "sequences")"
+        let parts = [folders == 0 ? nil : "\(folders) \(folders == 1 ? "folder" : "folders")",
+                     sequences == 0 ? nil : "\(sequences) \(sequences == 1 ? "sequence" : "sequences")"].compactMap { $0 }
+        return parts.isEmpty ? "Empty" : parts.joined(separator: " · ")
     }
 
     func folderPath(_ folderID: String?) -> String {

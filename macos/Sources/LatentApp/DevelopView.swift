@@ -43,8 +43,8 @@ struct DevelopView: View {
                 develop.canvasSize = CGSize(width: size.width * scale, height: size.height * scale)
             }
         }
-        .padding(.leading, 24).padding(.trailing, 12).padding(.top, 12).padding(.bottom, 34)
-        .overlay(alignment: .bottom) { stageFooter.padding(.leading, 24).padding(.trailing, 12).padding(.bottom, 8) }
+        .padding(.leading, LatentStyle.margin).padding(.trailing, 12).padding(.top, 4).padding(.bottom, 34)
+        .overlay(alignment: .bottom) { stageFooter.padding(.leading, LatentStyle.margin).padding(.trailing, 12).padding(.bottom, 8) }
         .overlay(alignment: .top) {
             if develop.comparing {
                 Text("Before").font(.callout.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 6)
@@ -56,7 +56,7 @@ struct DevelopView: View {
     private var stageFooter: some View {
         HStack {
             if let error = model.previewPagingError {
-                Text(error).foregroundStyle(.orange)
+                Text(error).foregroundStyle(LatentStyle.warning)
             } else if let info = develop.renderer?.info {
                 let size = develop.recipe.pixelSize(of: info.pixelSize)
                 Text("\(info.engine) · \(Int(size.width)) × \(Int(size.height))")
@@ -74,7 +74,7 @@ struct DevelopView: View {
                     .help("Show one photo pixel on each screen pixel. Double-click the photo for a chosen spot.")
             }
         }
-        .font(.caption).buttonStyle(.borderless).controlSize(.small).frame(height: 18)
+        .font(.caption).buttonStyle(.borderless).foregroundStyle(.secondary).controlSize(.small).frame(height: 18)
     }
 }
 
@@ -155,7 +155,7 @@ private struct DevelopPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            tools.padding(.horizontal, 16).padding(.vertical, 10)
+            tools.padding(.leading, 9).padding(.trailing, 16).padding(.top, 2).padding(.bottom, 10)
             HistogramView(develop: develop).padding(.horizontal, 16).padding(.bottom, 12)
             ScrollView {
                 Group {
@@ -209,8 +209,8 @@ private struct DevelopPanel: View {
     }
 
     private func tool(_ label: String, symbol: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 28, height: 26).contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help(help).accessibilityLabel(label)
+        Button(action: action) { Image(systemName: symbol).frame(width: 28, height: 26) }
+            .buttonStyle(IconButtonStyle()).foregroundStyle(.secondary).help(help).accessibilityLabel(label)
     }
 
     private func section(_ title: String, _ settings: [DevelopSetting],
@@ -230,7 +230,7 @@ private struct DevelopPanel: View {
             if develop.isExporting {
                 HStack(spacing: 8) { ProgressView().controlSize(.mini); Text("Exporting at full size…") }
             } else if let error = develop.exportError {
-                Text("The export failed. \(error)").foregroundStyle(.orange)
+                Text("The export failed. \(error)").foregroundStyle(LatentStyle.warning)
             } else if let file = develop.exportedFile {
                 HStack {
                     Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle)
@@ -255,7 +255,7 @@ private struct DevelopPanel: View {
     private func unsaved(_ session: DevelopSession) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if case .failed(let reason) = session.saveState {
-                Text("Edits to \(session.photo.name) are not saved. \(reason)").foregroundStyle(.orange)
+                Text("Edits to \(session.photo.name) are not saved. \(reason)").foregroundStyle(LatentStyle.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button("Save again") { Task { await session.saveAgain() } }.buttonStyle(.borderless)

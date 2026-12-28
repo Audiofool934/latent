@@ -145,41 +145,22 @@ struct PhotoCuratorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Curator notes", systemImage: "text.magnifyingglass")
-                        .font(.title2.bold())
-                    if let photo = model.curatorReport?.source ?? model.curatorPhoto {
-                        Text("\(photo.name) · \(PhotoFormatting.capture(photo))")
-                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    } else {
-                        Text("Grounded observations from local embeddings and recorded EXIF.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
+        SheetFrame(model: model, title: "Curator notes",
+                   subtitle: (model.curatorReport?.source ?? model.curatorPhoto).map { "\($0.name) · \(PhotoFormatting.capture($0))" }
+                       ?? "Grounded observations from local embeddings and recorded EXIF.",
+                   size: CGSize(width: 840, height: 720)) {
+            if model.curatorLoading { ProgressView().controlSize(.small) }
+            Button {
+                if let photo = model.curatorReport?.source ?? model.curatorPhoto {
+                    model.curatorTask?.cancel()
+                    model.curatorTask = Task { await model.loadCuratorReport(for: photo) }
                 }
-                Spacer()
-                if model.curatorLoading {
-                    ProgressView().controlSize(.small)
-                }
-                Button {
-                    if let photo = model.curatorReport?.source ?? model.curatorPhoto {
-                        model.curatorTask?.cancel()
-                        model.curatorTask = Task { await model.loadCuratorReport(for: photo) }
-                    }
-                } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("Refresh curator notes")
-                    .disabled(!model.service.isConnected || model.curatorPhoto == nil || model.curatorLoading)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-
-            SheetConnectionBanner(model: model)
-
+            } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh curator notes").accessibilityLabel("Refresh curator notes")
+                .disabled(!model.service.isConnected || model.curatorPhoto == nil || model.curatorLoading)
+        } content: {
             if let error = model.curatorError {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-                    Spacer()
+                MessageBar(text: error) {
                     if let photo = model.curatorPhoto {
                         Button("Retry") {
                             model.curatorTask?.cancel()
@@ -187,8 +168,6 @@ struct PhotoCuratorView: View {
                         }.disabled(!model.service.isConnected || model.curatorLoading)
                     }
                 }
-                .padding(12)
-                .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             }
 
             if let response = model.curatorReport {
@@ -201,7 +180,6 @@ struct PhotoCuratorView: View {
                         neighborsSection(response)
                         limitationsSection(response.report.limitations, basis: response.basis, cloudAccess: response.cloudAccess)
                     }
-                    .padding(.trailing, 6)
                 }
             } else if model.curatorLoading {
                 VStack(spacing: 12) {
@@ -217,13 +195,11 @@ struct PhotoCuratorView: View {
                         ? "Select an indexed photo to inspect its visual neighborhood."
                         : "Reconnect to the local library service to load curator notes.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Spacer(minLength: 0)
             }
         }
-        .padding(24)
-        .frame(width: 820, height: 700)
-        .preferredColorScheme(.dark)
         .task(id: model.service.isConnected) {
             if model.service.isConnected, model.curatorReport == nil, !model.curatorLoading,
                let photo = model.curatorPhoto {
@@ -253,22 +229,21 @@ struct PhotoCuratorView: View {
                             dismiss()
                         }
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .disabled(!canCreateSequence)
                     .accessibilityIdentifier("curator-create-sequence")
 
                     Button("Find similar", systemImage: "photo.badge.magnifyingglass") {
                         model.findSimilar(for: response.source)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .disabled(!model.service.isConnected)
                 }
                 .padding(.top, 2)
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
-        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .card()
     }
 
     private func observationsSection(_ observations: [CuratorObservation]) -> some View {
@@ -288,9 +263,7 @@ struct PhotoCuratorView: View {
                     }
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+            .card()
         }
     }
 
@@ -338,7 +311,7 @@ struct PhotoCuratorView: View {
                         Text(String(format: "%.3f", similarity))
                             .font(.caption2.monospacedDigit())
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.white.opacity(0.08), in: Capsule())
+                            .background(LatentStyle.selection, in: Capsule())
                     }
                 }
                 HStack(spacing: 6) {
@@ -347,7 +320,7 @@ struct PhotoCuratorView: View {
                     if let seedPosition {
                         Text("Seed #\(seedPosition)")
                             .font(.caption2)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -365,8 +338,7 @@ struct PhotoCuratorView: View {
                     .disabled(!model.service.isConnected)
             }
         }
-        .padding(10)
-        .background(.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+        .card(padding: 10)
     }
 
     private func limitationsSection(_ limitations: [String], basis: CuratorBasis, cloudAccess: Bool) -> some View {
@@ -383,9 +355,7 @@ struct PhotoCuratorView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 2)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+        .card(padding: 12)
     }
 }
 
@@ -399,60 +369,33 @@ struct CuratorMotifsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Visual motifs", systemImage: "square.grid.3x3")
-                        .font(.title2.bold())
-                    if let clusters = model.motifClusters {
-                        Text("\(clusters.clusterCount) unlabeled clusters across \(clusters.indexedAssets.formatted()) indexed photos")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        Text("Unlabeled visual clusters discovered from local contact embeddings.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
+        SheetFrame(model: model, title: "Visual motifs",
+                   subtitle: model.motifClusters.map { "\($0.clusterCount) unlabeled clusters across \($0.indexedAssets.formatted()) indexed photos" }
+                       ?? "Unlabeled visual clusters discovered from local contact embeddings.",
+                   size: CGSize(width: 840, height: 720)) {
+            if model.motifsLoading { ProgressView().controlSize(.small) }
+            Text("Clusters").font(.callout).foregroundStyle(.secondary).padding(.top, 3)
+            Picker("Clusters", selection: Binding(
+                get: { model.motifClusterCount },
+                set: { count in
+                    model.motifClusterCount = count
+                    model.reloadMotifs(clusters: count)
                 }
-                Spacer()
-                HStack(spacing: 8) {
-                    Text("Clusters").font(.caption).foregroundStyle(.secondary)
-                    Picker("Clusters", selection: Binding(
-                        get: { model.motifClusterCount },
-                        set: { count in
-                            model.motifClusterCount = count
-                            model.reloadMotifs(clusters: count)
-                        }
-                    )) {
-                        ForEach(clusterOptions, id: \.self) { count in
-                            Text("\(count)").tag(count)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 132)
-                    .disabled(!model.service.isConnected)
-                    .accessibilityIdentifier("motifs-cluster-picker")
-                }
-                if model.motifsLoading {
-                    ProgressView().controlSize(.small)
-                }
-                Button { model.reloadMotifs() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("Refresh visual motifs")
-                    .disabled(!model.service.isConnected || model.motifsLoading)
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            )) {
+                ForEach(clusterOptions, id: \.self) { count in Text("\(count)").tag(count) }
             }
-
-            SheetConnectionBanner(model: model)
-
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            .disabled(!model.service.isConnected)
+            .accessibilityIdentifier("motifs-cluster-picker")
+            Button { model.reloadMotifs() } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh visual motifs").accessibilityLabel("Refresh visual motifs")
+                .disabled(!model.service.isConnected || model.motifsLoading)
+        } content: {
             if let error = model.motifsError {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-                    Spacer()
+                MessageBar(text: error) {
                     Button("Retry") { model.reloadMotifs() }
                         .disabled(!model.service.isConnected || model.motifsLoading)
                 }
-                .padding(12)
-                .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             }
 
             if let clusters = model.motifClusters {
@@ -462,6 +405,7 @@ struct CuratorMotifsView: View {
                         systemImage: "square.grid.3x3",
                         description: Text("Index photos with local embeddings in Imports to discover visual motifs.")
                     )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
@@ -473,7 +417,6 @@ struct CuratorMotifsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.top, 4)
                         }
-                        .padding(.trailing, 6)
                     }
                 }
             } else if model.motifsLoading {
@@ -490,13 +433,11 @@ struct CuratorMotifsView: View {
                         ? "Refresh to cluster local embeddings."
                         : "Reconnect to the local library service to explore visual motifs.")
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Spacer(minLength: 0)
             }
         }
-        .padding(24)
-        .frame(width: 860, height: 720)
-        .preferredColorScheme(.dark)
         .task(id: model.service.isConnected) {
             if model.service.isConnected, model.motifClusters == nil, !model.motifsLoading {
                 await model.loadMotifs()
@@ -519,8 +460,7 @@ struct CuratorMotifsView: View {
                             Text("Cross-year")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.22), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+                                .background(LatentStyle.selection, in: Capsule())
                         }
                     }
                     Text(motifMetadataSummary(motif))
@@ -534,7 +474,7 @@ struct CuratorMotifsView: View {
                             dismiss()
                         }
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(!canCreate)
                     .accessibilityIdentifier("motif-create-sequence-\(motif.id)")
@@ -544,7 +484,7 @@ struct CuratorMotifsView: View {
                             model.pendingCuratorAfterMotifs = representative
                             dismiss()
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(!model.service.isConnected)
 
@@ -553,7 +493,7 @@ struct CuratorMotifsView: View {
                         } label: {
                             Image(systemName: "photo.badge.magnifyingglass")
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help("Find similar to representative photo")
                         .accessibilityLabel("Find similar to representative photo")
@@ -577,7 +517,7 @@ struct CuratorMotifsView: View {
                                             Text("Rep")
                                                 .font(.caption2.weight(.semibold))
                                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                                .background(.black.opacity(0.68), in: Capsule())
+                                                .foregroundStyle(.white).background(.black.opacity(0.68), in: Capsule())
                                                 .padding(5)
                                         }
                                     }
@@ -630,8 +570,7 @@ struct CuratorMotifsView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(16)
-        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        .card()
     }
 
     private func motifMetadataSummary(_ motif: VisualMotif) -> String {
@@ -661,7 +600,7 @@ private struct CuratorThumbnailView: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8)
-                .fill(.white.opacity(0.05))
+                .fill(LatentStyle.fill)
             if let image {
                 Image(decorative: image, scale: 1)
                     .resizable()

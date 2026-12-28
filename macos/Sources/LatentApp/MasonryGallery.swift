@@ -3,13 +3,15 @@ import LatentCore
 import SwiftUI
 
 enum GalleryAppearance {
-    static let canvas = NSColor(name: "LatentCanvas") { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(srgbRed: 0.055, green: 0.062, blue: 0.067, alpha: 1)
-            : NSColor(srgbRed: 0.975, green: 0.973, blue: 0.965, alpha: 1)
-    }
+    /// Neutral gray, so the ground does not shift how a photo's color reads.
+    static let canvas = gray("LatentCanvas", dark: 0.075, light: 0.965)
+    static let placeholder = gray("LatentPlaceholder", dark: 0.13, light: 0.91)
     static let accent = NSColor.controlAccentColor
     static let captionHeight: CGFloat = 44
+
+    private static func gray(_ name: String, dark: CGFloat, light: CGFloat) -> NSColor {
+        NSColor(name: name) { NSColor(white: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light, alpha: 1) }
+    }
 }
 
 struct MasonryGallery: NSViewRepresentable {
@@ -445,11 +447,13 @@ struct MasonryGallery: NSViewRepresentable {
         cell.selected = false
         cell.name.stringValue = ""
         cell.date.stringValue = ""
+        cell.stars.stringValue = ""
         cell.onSelect = nil
         cell.setAccessibilityLabel(nil)
         cell.setAccessibilityIdentifier("")
         cell.picture.image = nil
-        cell.picture.layer?.backgroundColor = nil
+        cell.picture.alphaValue = 1
+        cell.showsPlaceholder = false
         cell.failure.isHidden = true
         cell.flag.isHidden = true
         cell.flag.image = nil
@@ -464,7 +468,7 @@ struct MasonryGallery: NSViewRepresentable {
         self.client = client
         loadedPreview = false
         cell.picture.image = nil
-        cell.picture.layer?.backgroundColor = NSColor(white: 0.075, alpha: 1).cgColor
+        cell.showsPlaceholder = true
         cell.name.stringValue = photo.name
         updateAnnotation(photo)
         cell.selected = isSelected
@@ -478,11 +482,13 @@ struct MasonryGallery: NSViewRepresentable {
     func updateAnnotation(_ photo: Photo) {
         self.photo = photo
         guard !isPresentationRetired else { return }
-        cell.date.stringValue = String(repeating: "★", count: photo.rating ?? 0)
-            + ((photo.rating ?? 0) > 0 ? "  ·  " : "") + PhotoFormatting.day(photo.captureDay)
+        cell.stars.stringValue = String(repeating: "★", count: photo.rating ?? 0)
+        cell.needsLayout = true
+        cell.date.stringValue = PhotoFormatting.day(photo.captureDay)
             + (photo.developed == true ? " · Edited" : "")
             + (photo.timelapse.map { " · \($0.photoCount) frames" } ?? "")
         let flag = photo.flag ?? .unmarked
+        cell.picture.alphaValue = flag == .reject ? 0.4 : 1
         cell.flag.isHidden = flag == .unmarked
         cell.flag.image = flag == .unmarked ? nil : NSImage(systemSymbolName: flag == .pick ? "flag.fill" : "xmark", accessibilityDescription: flag.rawValue)
         cell.flag.layer?.backgroundColor = flag == .unmarked ? nil : NSColor.black.withAlphaComponent(0.7).cgColor
@@ -538,25 +544,38 @@ struct MasonryGallery: NSViewRepresentable {
 @MainActor private final class PhotoCell: NSView {
     let picture = NSImageView()
     let name = NSTextField(labelWithString: "")
+    let stars = NSTextField(labelWithString: "")
     let date = NSTextField(labelWithString: "")
     let failure = NSTextField(labelWithString: "Preview unavailable")
     let flag = NSImageView()
     var onSelect: (() -> Void)?
     var selected = false { didSet { updateSelection() } }
+    var showsPlaceholder = false { didSet { updateColors() } }
+    /// The ring sits outside the photo, so it never covers the picture's edge.
+    private let ring = NSView()
+    private static let ringOutset: CGFloat = 5
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = false
+        clipsToBounds = false
+        ring.identifier = NSUserInterfaceItemIdentifier("selection-ring")
+        ring.wantsLayer = true
+        ring.layer?.cornerRadius = 5
         picture.wantsLayer = true
         picture.imageScaling = .scaleProportionallyUpOrDown
         picture.imageAlignment = .alignCenter
-        picture.layer?.backgroundColor = NSColor(white: 0.075, alpha: 1).cgColor
         name.font = .systemFont(ofSize: 12, weight: .medium)
         name.textColor = .labelColor
         name.lineBreakMode = .byTruncatingMiddle
-        date.font = .systemFont(ofSize: 12)
+        stars.font = .systemFont(ofSize: 11)
+        stars.textColor = LatentStyle.ratingColor
+        stars.alignment = .right
+        date.font = .systemFont(ofSize: 11)
         date.textColor = .secondaryLabelColor
+        date.lineBreakMode = .byTruncatingTail
         failure.font = .systemFont(ofSize: 12)
         failure.textColor = .secondaryLabelColor
         failure.alignment = .center
@@ -564,9 +583,10 @@ struct MasonryGallery: NSViewRepresentable {
         flag.isHidden = true
         flag.wantsLayer = true
         flag.layer?.cornerRadius = 6
-        [picture, name, date, failure, flag].forEach(addSubview)
+        [ring, picture, name, stars, date, failure, flag].forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.cell)
+        updateColors()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -576,19 +596,34 @@ struct MasonryGallery: NSViewRepresentable {
         return onSelect != nil
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
     override func layout() {
         super.layout()
         let imageHeight = max(0, bounds.height - GalleryAppearance.captionHeight)
         picture.frame = NSRect(x: 0, y: 0, width: bounds.width, height: imageHeight)
+        let starsWidth = stars.stringValue.isEmpty ? 0 : ceil(stars.intrinsicContentSize.width)
         flag.frame = NSRect(x: 8, y: 8, width: 26, height: 26)
-        name.frame = NSRect(x: 0, y: imageHeight + 8, width: bounds.width, height: 16)
-        date.frame = NSRect(x: 0, y: imageHeight + 25, width: bounds.width, height: 16)
+        // A label draws its text 2 points in, so the frame starts 2 points early to line up with the photo.
+        name.frame = NSRect(x: -2, y: imageHeight + 8, width: max(0, bounds.width - starsWidth - (starsWidth > 0 ? 8 : 0)), height: 16)
+        stars.frame = NSRect(x: bounds.width - starsWidth, y: imageHeight + 9, width: starsWidth, height: 15)
+        date.frame = NSRect(x: -2, y: imageHeight + 25, width: bounds.width, height: 15)
         failure.frame = NSRect(x: 4, y: imageHeight / 2 - 9, width: max(0, bounds.width - 8), height: 18)
+        ring.frame = picture.frame.insetBy(dx: -Self.ringOutset, dy: -Self.ringOutset)
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            picture.layer?.backgroundColor = showsPlaceholder ? GalleryAppearance.placeholder.cgColor : nil
+            ring.layer?.borderColor = GalleryAppearance.accent.cgColor
+        }
     }
 
     private func updateSelection() {
-        picture.layer?.borderWidth = selected ? 2 : 0
-        picture.layer?.borderColor = GalleryAppearance.accent.cgColor
+        ring.layer?.borderWidth = selected ? 3 : 0
         setAccessibilitySelected(selected)
     }
 }

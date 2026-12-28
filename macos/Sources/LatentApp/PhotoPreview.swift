@@ -19,7 +19,7 @@ struct PhotoPreview: View {
                                      focus: Binding(get: { model.previewFocus }, set: { model.previewFocus = $0 }),
                                      step: { model.stepPhoto(by: $0) }, close: { model.previewPhoto = nil },
                                      menu: { PhotoMenu.make(for: model) })
-                    .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 28)
+                    .padding(.horizontal, LatentStyle.margin).padding(.top, 4).padding(.bottom, 32)
             } else if let errorMessage {
                 ContentUnavailableView("Preview unavailable", systemImage: "photo", description: Text(errorMessage))
             } else {
@@ -31,10 +31,10 @@ struct PhotoPreview: View {
             VStack(spacing: 8) {
                 if let error = model.previewPagingError {
                     HStack {
-                        Text(error).font(.callout).foregroundStyle(.orange)
+                        Text(error).font(.callout).foregroundStyle(LatentStyle.warning)
                         Button("Retry next photo") { move(by: 1) }
                     }
-                    .padding(12).glassEffect(.regular)
+                    .padding(12).glassEffect(.regular, in: RoundedRectangle(cornerRadius: LatentStyle.cardRadius))
                 }
                 if let image, let photo = model.previewPhoto, imagePhotoID == photo.id {
                     HStack {
@@ -72,17 +72,16 @@ struct PhotoPreview: View {
             Button { model.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
                 .disabled(zoom <= 1).accessibilityLabel("Zoom out")
                 .help("Zoom out (⌘-)")
-            Text(zoom == 1 ? "Fit" : String(format: "%.1f×", zoom))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 32)
-                .accessibilityLabel("Zoom relative to fit")
+            Button { model.zoomToFit() } label: {
+                Text(zoom == 1 ? "Fit" : String(format: "%.1f×", zoom)).font(.caption.monospacedDigit()).frame(width: 32)
+            }
+            .disabled(zoom <= 1).help("Fit the whole photo in the preview (Z)")
+            .accessibilityLabel("Fit photo to window").accessibilityValue(zoom == 1 ? "Fit" : String(format: "%.1f times", zoom))
             Button { model.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
                 .disabled(zoom >= PhotoPreviewGeometry.maximumZoom).accessibilityLabel("Zoom in")
                 .help("Zoom in. Pinch or Option-scroll over the photo to zoom around the pointer.")
-            Button("Fit") { model.zoomToFit() }
-                .disabled(zoom <= 1).accessibilityLabel("Fit photo to window")
-                .help("Fit the whole photo in the preview (Z)")
         }
-        .buttonStyle(.borderless).controlSize(.small)
+        .buttonStyle(.borderless).controlSize(.small).foregroundStyle(.secondary).tint(.secondary)
         .accessibilityIdentifier("photo-preview-zoom-controls")
     }
 }

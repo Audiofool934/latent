@@ -121,7 +121,9 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 
 ## Current interaction
 
-- The sidebar provides a collapsible Timeline with Year / Month / Day navigation, Starred, Editing, Locations, and Sequences containing both folders and saved sequences.
+- The sidebar has two sections.
+  Library holds Imports, Starred, Editing, a collapsible Timeline with Year / Month / Day navigation, and Sequences with both folders and saved sequences.
+  Tools holds Visual motifs, Time-lapses, and Locations.
 - Clicking Timeline opens the whole library; the footer provides Trash and sequence or folder creation.
 - Months and dates are newest first, month rows show their total photo count, and the current date's year and month expand automatically.
 - Cmd-click toggles individual photos; Shift-click selects the contiguous range from the selection anchor in displayed order, and Cmd-Shift-click adds that range to the current selection.
@@ -156,10 +158,13 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - The [archived-photo editing workflow](archived-photo-editing.md) covers PhotoLab handoff, completion review, uploads, and local retention.
 - Masonry columns adapt to available width with a default minimum column width of 224 points.
 - Photo height follows its oriented preview dimensions; there is no square crop, fixed image height, or aspect-fill rendering.
-- Every photo displays its filename and capture date.
+- Every photo displays its filename and capture date, with its rating at the right edge.
+  A selected photo has a ring outside its edge, so the ring never covers the picture; a rejected photo is dimmed.
   The bottom review bar keeps the selected filename, shooting summary, ratings, flags, caption, and photo actions in stable positions.
   Copy source path, sequence ordering, sequence removal, and Trash are available in Photo actions.
-- The transparent title area contains the global search field without a Latent heading or an opaque toolbar background.
+- The transparent title area contains the name and count of the current view, the global search field, and the previous, next, and preview buttons.
+  A row below it appears only for active filters, a smart Sequence, a search order, or an open import.
+  Short confirmations appear just above the review bar.
 - Search submits on Return and offers Most similar, Least similar, or More variety ordering for text queries, reference images, and stored-photo similarity.
 - The filter button beside search combines inclusive capture-date bounds, a minimum rating, Starred or not starred, and Pick / Reject / Unmarked flags.
 - Structured filters work without a query and restrict eligible photos before semantic ranking when combined with text, an image, or Find similar.
@@ -169,9 +174,9 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Find similar uses local image vectors, and large date galleries append 250 photos at a time.
 - Clicking a Timeline year, month or day displays all photos in that period, with pagination and restart restoration preserving the selected scope.
 - Timeline disclosure arrows expand and collapse the sidebar independently of the selected gallery.
-- Space, Return, or a double-click opens a proportional cached preview in the main image area above the review bar, keeping the sidebar, search, and context header visible.
+- Space, Return, or a double-click opens a proportional cached preview in the main image area above the review bar, keeping the sidebar, title, and search visible.
 - Pinch or Option-scroll over the preview to zoom around the pointer, from Fit up to 8 times the fitted size.
-- Double-click the preview to switch between 2 times the fitted size and Fit; the footer also provides zoom and Fit buttons.
+- Double-click the preview to switch between 2 times the fitted size and Fit; the footer also provides zoom buttons, and the value between them returns to Fit.
 - Drag or scroll a zoomed preview to pan within the image bounds; smaller image axes stay centered.
 - Z switches between Fit and 2 times the fitted size, and Cmd-plus, Cmd-minus, and Cmd-0 zoom the open photo.
 - Zoom and position stay the same on the next photo, so a series can be compared at one spot; closing the preview returns to Fit.
@@ -188,6 +193,7 @@ LATENT_TEST_PYTHON="$PWD/.venv/bin/python" PYTHONPATH="$PWD/src" \
 - Deleting the currently displayed sequence returns to its containing folder; a newer navigation choice is preserved if the deletion is still pending.
 - Sequence folders support arbitrary nesting, with native disclosure controls and expansion state saved separately for each library.
 - All Sequences and folder views display an expandable tree with indentation, branch guides, and empty-folder drop targets.
+  Each sequence row shows its first five photos.
 - Main-view and sidebar disclosure controls share the same saved expansion state; breadcrumbs can focus any subtree.
 - Drag a sequence or folder onto a folder in either view to move it; drop on Sequences or All sequences to move it to the root.
 - Drag payloads retain their library identity, and moves reject missing items, invalid destinations, and folder cycles.
@@ -314,7 +320,7 @@ A photo that was never developed still takes one full decode.
 
 The gallery stays mounted beneath the inline preview, preserving its scroll position when Space returns to the same photo.
 The review bar reserves a constant 80-point bottom region, with a 56-point glass control surface; selection, ratings, flags, and preview changes do not resize it.
-The context header and search stay in place in both gallery and preview, and the search field adapts to narrow windows without moving into the toolbar overflow.
+The title and search stay in place in both gallery and preview, and the search field adapts to narrow windows without moving into the toolbar overflow.
 Click Photo info or press Cmd-I to toggle a 312-point information card, initially above the bar.
 It stays open through mouse selection, W/E navigation, ratings, and Space preview changes; Escape retains its existing preview-dismissal behavior.
 Drag the card's header to place it anywhere on a connected display, including outside the library window.
@@ -377,7 +383,9 @@ The service's `--editing-dir` option changes where future batches are created, w
 The Editing view shows the path, Show folder opens it in Finder, and Open in PhotoLab opens the folder as a PhotoLab document so its browser can select the batch.
 All editing data remains independent of the application bundle location.
 
-The canvas remains quiet and opaque while standard sidebar, toolbar, sheet, and button treatments provide system materials and rounded controls.
+Shared colors, spacing, and components live in `LatentStyle.swift`.
+The larger sheets share one frame, `SheetFrame`, and every sheet follows the system appearance.
+The canvas is a neutral gray, so it does not shift how a photo's color reads, and it stays opaque while standard sidebar, toolbar, sheet, and button treatments provide system materials and rounded controls.
 No simulated glass shader, custom bounce animation, or webview is involved.
 System components are intended to follow macOS appearance changes, but runtime testing has only covered macOS 26.6.2.
 macOS 27 has not been tested locally.

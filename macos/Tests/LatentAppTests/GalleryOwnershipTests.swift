@@ -169,7 +169,7 @@ struct GalleryOwnershipTests {
         released = nil
         #expect(owner == nil)
         #expect(orphan.superview == nil && orphan.isHidden)
-        #expect(orphanPicture.image == nil && orphanPicture.layer?.borderWidth == 0)
+        #expect(orphanPicture.image == nil && selectionRingWidth(orphan) == 0)
         #expect(retained.view.superview === collection && retained.isSelected)
         if !holdLargePreview {
             server.respond(to: retainedContact, with: image)
@@ -183,7 +183,7 @@ struct GalleryOwnershipTests {
         var expectedRequests = [contact: 1, preview: 1]
         expectedRequests[retainedContact] = 1
         #expect(server.requests == expectedRequests)
-        #expect(retainedPicture.layer?.borderWidth == 2 && !retained.view.isHidden)
+        #expect(selectionRingWidth(retained.view) == 3 && !retained.view.isHidden)
         #expect(retained.view.accessibilityIdentifier() == "photo-4")
         #expect(orphan.superview == nil && orphanPicture.image == nil)
         server.stop()
