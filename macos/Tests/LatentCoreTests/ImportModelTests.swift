@@ -57,3 +57,20 @@ private func batch(_ json: String) throws -> PhotoImport {
         of: "\"sidecar_count\":0,", with: "\"sidecar_count\":0,\"paired_count\":3,\"derivative_count\":2,"))
     #expect(paired.pairedCount == 3 && paired.derivativeCount == 2 && paired.photoCount == 0)
 }
+
+@Test func onlyACloudArchiveOffersToFreeLocalOriginals() throws {
+    func archive(_ status: String, cloud: String, counts: String) throws -> PhotoImport {
+        try batch(scanningJSON
+            .replacingOccurrences(of: "\"scanning\"", with: "\"\(status)\"")
+            .replacingOccurrences(of: "\"destination\":null,\"file_count\":0", with: "\"destination\":{\"path\":\"/a\",\"cloud\":\(cloud)},\"file_count\":4")
+            .replacingOccurrences(of: "\"archived\":0,", with: "\"archived\":4,\(counts)"))
+    }
+    let cloud = #"{"remote_path":"/drive/a"}"#
+    #expect(try archive("archived", cloud: cloud, counts: #""released":0,"released_bytes":0,"#).canFreeSpace)
+    #expect(try archive("archived", cloud: cloud, counts: #""released":3,"released_bytes":9,"#).canFreeSpace)
+    #expect(try !archive("archived", cloud: cloud, counts: #""released":4,"released_bytes":9,"#).canFreeSpace)
+    #expect(try !archive("archived", cloud: "null", counts: #""released":0,"released_bytes":0,"#).canFreeSpace)
+    #expect(try !archive("archived", cloud: cloud, counts: "").canFreeSpace)
+    let releasing = try archive("releasing", cloud: cloud, counts: #""released":1,"released_bytes":3,"#)
+    #expect(releasing.active && releasing.releasing && !releasing.canFreeSpace)
+}

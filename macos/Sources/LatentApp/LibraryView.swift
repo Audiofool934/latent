@@ -33,6 +33,7 @@ struct LibraryView: View {
                 if model.annotationQueue.errorMessage != nil || model.annotationQueue.hasUndurableEdits { annotationBanner }
                 if let error = model.errorMessage { errorBanner(error) }
                 if !model.showingSequences { contextRow }
+                OriginalsDownloadBar(download: model.originalsDownload)
                 if model.showingSequences {
                     SequenceOverview(model: model)
                 } else {

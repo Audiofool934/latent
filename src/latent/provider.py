@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import plistlib
 import re
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Any, Protocol
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .errors import ArchiveSafetyError, ConfigurationError
+from .errors import ArchiveSafetyError, CloudUnavailableError, ConfigurationError
 from .models import DirectoryListing, RemoteAsset
 
 DEFAULT_CLOUDDRIVE_ENDPOINT = "127.0.0.1:29798"
@@ -20,6 +22,19 @@ DEFAULT_CLOUDDRIVE_PLIST = Path.home() / (
     "group.com.clouddrive2.CloudDrive2/Library/Preferences/"
     "group.com.clouddrive2.CloudDrive2.plist"
 )
+# A cold request to a cloud provider waits several seconds, and longer behind other requests.
+RPC_TIMEOUT_SECONDS = 60.0
+# Cloud links stay valid for minutes. Keep one for less time when CloudDrive reports no expiry.
+_LINK_SECONDS = 120.0
+_LINK_MARGIN_SECONDS = 30.0
+# A 403 can mean an expired link or too many connections, so it is handled as both, in turn.
+# After a renewal, a 403 in this time means too many connections: a new link has not expired.
+_RENEWED_SECONDS = 60.0
+_LINK_REFUSED = {401, 403, 404, 410}
+_BUSY = {403, 429, 500, 502, 503, 504}
+_BUSY_WAITS = (1.0, 2.0, 4.0)
+STREAM_PIECE = 256 * 1024
+_GOOGLE_SIZE = re.compile(r"=s\d+$")
 _CONTENT_RANGE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 
@@ -50,6 +65,10 @@ class CloudDriveRangeSource:
         self._token = _load_device_token(self.plist_path)
         self.range_requests = 0
         self.bytes_transferred = 0
+        self._lock = threading.Lock()
+        self._link_lock = threading.Lock()
+        self._cached_link: tuple[float, str, dict[str, str]] | None = None
+        self._renewed_at: float | None = None
         metadata_started = time.perf_counter()
         self.asset = self._load_asset()
         self.metadata_elapsed_ms = round((time.perf_counter() - metadata_started) * 1000)
@@ -68,11 +87,12 @@ class CloudDriveRangeSource:
         return client
 
     def _load_asset(self) -> RemoteAsset:
-        client = self._client()
-        try:
-            remote = client.find_file_by_path(self.remote_path)
-        finally:
-            client.close()
+        from clouddrive2_client.proto import clouddrive_pb2
+
+        remote = self._call(
+            "FindFileByPath",
+            clouddrive_pb2.FindFileByPathRequest(parentPath="", path=self.remote_path),
+        )
         if not remote or not remote.name:
             raise ConfigurationError(
                 f"CloudDrive did not find the requested path: {self.remote_path}"
@@ -82,8 +102,34 @@ class CloudDriveRangeSource:
                 f"expected a file but received a directory: {self.remote_path}"
             )
         # Signed provider URLs stay in memory and never enter the catalog or logs.
-        self._preview_url = str(remote.previewUrl or remote.thumbnailUrl)
+        self._preview_url = _large_preview_url(str(remote.previewUrl or remote.thumbnailUrl))
         return _remote_asset(remote, self.remote_path)
+
+    def _call(self, method: str, request: Any) -> Any:
+        """One bounded CloudDrive request, so a lost connection cannot hold a worker forever."""
+        from grpc import RpcError, StatusCode
+
+        client = self._client()
+        try:
+            return getattr(client.stub, method)(
+                request, metadata=client._create_authorized_metadata(),
+                timeout=RPC_TIMEOUT_SECONDS,
+            )
+        except RpcError as error:
+            code = error.code() if hasattr(error, "code") else None
+            if code == StatusCode.NOT_FOUND:
+                raise ConfigurationError(
+                    f"CloudDrive did not find the requested path: {self.remote_path}"
+                ) from error
+            if code in {StatusCode.UNAUTHENTICATED, StatusCode.PERMISSION_DENIED}:
+                raise ConfigurationError(
+                    "CloudDrive refused access to this file. Check its sign-in"
+                ) from error
+            raise CloudUnavailableError(
+                "CloudDrive is not answering. Check its connection"
+            ) from error
+        finally:
+            client.close()
 
     def read_preview(self, maximum_bytes: int) -> bytes:
         """Read the provider's display-ready preview, never the original download URL."""
@@ -108,21 +154,20 @@ class CloudDriveRangeSource:
         return body
 
     def read_range(self, start: int, length: int) -> bytes:
+        return b"".join(self.stream_range(start, length))
+
+    def stream_range(self, start: int, length: int) -> Iterator[bytes]:
+        """Yield an exact range in small pieces, so a caller can show progress and stop early.
+
+        Several threads can stream from one source; they share its download link.
+        """
         if start < 0 or length <= 0:
             raise ValueError("range start must be non-negative and length must be positive")
         if start >= self.asset.size_bytes:
             raise ArchiveSafetyError("range starts beyond the remote file")
         expected_length = min(length, self.asset.size_bytes - start)
         end = start + expected_length - 1
-        info = self._download_info()
-        url = self._download_url(info, preview=False)
-        headers = dict(info.additionalHeaders)
-        if info.HasField("userAgent") and info.userAgent:
-            headers["User-Agent"] = info.userAgent
-        headers["Range"] = f"bytes={start}-{end}"
-        headers["Accept-Encoding"] = "identity"
-        request = Request(url, headers=headers)
-        with urlopen(request, timeout=self.timeout_seconds) as response:
+        with self._open_range(start, end) as response:
             if response.status != 206:
                 raise ArchiveSafetyError(
                     "CloudDrive ignored the byte range; refusing a possible full-file download"
@@ -139,24 +184,82 @@ class CloudDriveRangeSource:
             content_length = response.headers.get("Content-Length")
             if content_length is None or int(content_length) != expected_length:
                 raise ArchiveSafetyError("CloudDrive returned an unexpected range length")
-            data = response.read(expected_length + 1)
-        if len(data) != expected_length:
-            raise ArchiveSafetyError("CloudDrive range body length did not match its headers")
-        self.range_requests += 1
-        self.bytes_transferred += len(data)
-        return data
+            with self._lock:
+                self.range_requests += 1
+            remaining = expected_length
+            while remaining:
+                data = response.read(min(STREAM_PIECE, remaining))
+                if not data:
+                    raise CloudUnavailableError("The cloud connection closed early. Try again")
+                remaining -= len(data)
+                with self._lock:
+                    self.bytes_transferred += len(data)
+                yield data
+
+    def _open_range(self, start: int, end: int):
+        """Open a range. Renew a refused link once, then wait for a busy provider."""
+        waits = iter(_BUSY_WAITS)
+        renewed = False
+        while True:
+            url, headers = self._link()
+            request = Request(url, headers={
+                **headers, "Range": f"bytes={start}-{end}", "Accept-Encoding": "identity",
+            })
+            try:
+                return urlopen(request, timeout=self.timeout_seconds)
+            except HTTPError as error:
+                error.close()
+                if error.code in _LINK_REFUSED and not renewed and self._renew(url, error.code):
+                    renewed = True
+                    continue
+                wait = next(waits, None) if error.code in _BUSY else None
+                if wait is None:
+                    raise CloudUnavailableError(
+                        f"The cloud drive refused this download (HTTP {error.code}). "
+                        "Try again in a moment"
+                    ) from None
+            time.sleep(wait)
+
+    def _link(self) -> tuple[str, dict[str, str]]:
+        """Asking for a link is the slow step on a cloud drive, so one link serves all ranges."""
+        with self._link_lock:
+            if self._cached_link is None or time.monotonic() >= self._cached_link[0]:
+                info = self._download_info()
+                headers = dict(info.additionalHeaders)
+                if info.HasField("userAgent") and info.userAgent:
+                    headers["User-Agent"] = info.userAgent
+                seconds = _LINK_SECONDS
+                if info.HasField("expiresIn") and info.expiresIn:
+                    seconds = max(0.0, float(info.expiresIn) - _LINK_MARGIN_SECONDS)
+                self._cached_link = (
+                    time.monotonic() + seconds, self._download_url(info, preview=False), headers,
+                )
+            return self._cached_link[1], self._cached_link[2]
+
+    def _renew(self, url: str, code: int) -> bool:
+        """Drop a refused link. False means that the link is new, so the provider is busy.
+
+        The connections share one link, so they also share the time of its renewal.
+        """
+        with self._link_lock:
+            if self._cached_link is None or self._cached_link[1] != url:
+                return True  # Another connection renewed it already.
+            now = time.monotonic()
+            if (code == 403 and self._renewed_at is not None
+                    and now - self._renewed_at < _RENEWED_SECONDS):
+                return False
+            self._cached_link, self._renewed_at = None, now
+            return True
 
     def _download_info(self):
-        client = self._client()
-        try:
-            return client.get_download_url(
-                self.remote_path,
-                preview=False,
-                lazy_read=True,
-                get_direct_url=True,
-            )
-        finally:
-            client.close()
+        from clouddrive2_client.proto import clouddrive_pb2
+
+        return self._call(
+            "GetDownloadUrlPath",
+            clouddrive_pb2.GetDownloadUrlPathRequest(
+                path=self.remote_path, preview=False, lazy_read=True, get_direct_url=True,
+            ),
+        )
 
     def _download_url(self, info, *, preview: bool) -> str:
         if info.HasField("directUrl") and info.directUrl:
@@ -302,6 +405,14 @@ class MemoryRangeSource:
         self.range_requests += 1
         self.bytes_transferred += len(body)
         return body
+
+
+def _large_preview_url(url: str) -> str:
+    """Google Drive links a 220-pixel picture, and its image server scales to the size asked for."""
+    host = urlsplit(url).hostname or ""
+    if host == "googleusercontent.com" or host.endswith(".googleusercontent.com"):
+        return _GOOGLE_SIZE.sub("=s2048", url)
+    return url
 
 
 def _normalize_endpoint(endpoint: str) -> tuple[str, str]:

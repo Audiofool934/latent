@@ -111,15 +111,8 @@ private struct DevelopStatus: View {
             card { Text("Develop opens RAW files. This photo is not a RAW file.") }
         case .waiting:
             card { progress("Getting the original…") }
-        case .downloading(let done, let total):
-            card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Copying the original to this Mac")
-                    ProgressView(value: Double(done), total: Double(max(total, 1)))
-                    Text("\(PhotoFormatting.bytes(done)) of \(PhotoFormatting.bytes(total))")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }.frame(width: 240)
-            }
+        case .downloading(let original):
+            card { OriginalProgress(original: original).frame(width: 260) }
         case .opening:
             card { progress("Opening the RAW file…") }
         case .ready:

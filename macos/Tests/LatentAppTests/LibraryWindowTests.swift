@@ -46,9 +46,9 @@ extension SharedLibraryTests {
         let content = try #require(window.contentView)
         try await wait { model.sequenceDrag.destinations.values.contains { $0.sequenceID == "manual" && $0.frame.width > 0 } }
         try await wait { search(PhotoCollectionView.self, in: content)?.visibleItems().isEmpty == false }
-        // The real row, which AppKit places. It is the last one in the sidebar.
+        // The real row, which AppKit places. Only the Tools group follows it: a header and three rows.
         let sidebar = try #require(search(NSTableView.self, in: content))
-        let row = sidebar.rect(ofRow: sidebar.numberOfRows - 1)
+        let row = sidebar.rect(ofRow: sidebar.numberOfRows - 5)
         let collection = try #require(search(PhotoCollectionView.self, in: content))
         let first = try #require(collection.collectionViewLayout?.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame)
         model.setSelection([1, 2], primary: 1)

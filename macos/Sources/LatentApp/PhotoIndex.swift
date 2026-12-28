@@ -36,8 +36,8 @@ struct PhotoIndex {
     /// Loads the photo in view first, then its neighbours one by one.
     func show(_ photo: Photo, neighbours: [Photo], client: LibraryClient) {
         let previous = task
-        // A photo without a cached preview could make the service fetch its original.
-        let urls = ([photo] + neighbours.filter(\.previewAvailable)).compactMap { try? client.mediaURL($0.previewUrl) }
+        // A photo without a cached preview could make the service fetch its original. PreviewLoader asks for those.
+        let urls = ([photo] + neighbours).filter(\.previewAvailable).compactMap { try? client.mediaURL($0.previewUrl) }
         task = Task { [pipeline] in
             for (index, url) in urls.enumerated() {
                 guard index == 0 || !Task.isCancelled else { return }

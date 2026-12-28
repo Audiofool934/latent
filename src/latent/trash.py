@@ -107,6 +107,11 @@ class PhotoTrash:
                 root = check_folder(source["folder"])
                 relative = reference["archive_relative"]
                 original = contained_path(root, relative)
+                if not original.exists():
+                    raise ValueError(
+                        f"The original of {record['name']} is not on this Mac. "
+                        "Latent does not delete archive copies"
+                    )
                 if original.stat().st_size != record["size_bytes"] or not original.is_file():
                     raise ValueError(
                         "An original changed since indexing. Scan the folder before deleting it"

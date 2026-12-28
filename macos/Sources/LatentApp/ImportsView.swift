@@ -181,6 +181,7 @@ struct ImportsView: View {
     @Bindable var model: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var archiveReview: PhotoImport?
+    @State private var releaseReview: PhotoImport?
     @State private var embeddingScope = "incremental"
     @State private var chosenEngine: String?
     @State private var editingGeminiKey = false
@@ -202,6 +203,7 @@ struct ImportsView: View {
         }
         .task { await model.refreshImports() }
         .sheet(item: $archiveReview) { batch in archiveConfirmation(batch) }
+        .sheet(item: $releaseReview) { batch in releaseConfirmation(batch) }
         .sheet(item: $model.embeddingReview) { run in EmbeddingConfirmation(model: model, run: run) }
         .sheet(isPresented: $editingGeminiKey) { GeminiKeySheet(model: model) }
         .confirmationDialog("Remove the Gemini API key from your login Keychain?", isPresented: $confirmingKeyRemoval) {
@@ -312,7 +314,8 @@ struct ImportsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if batch.active {
-                ProgressView(value: Double(batch.phase == "preview" ? batch.previewReady + batch.previewFailed : batch.archived + batch.skipped),
+                ProgressView(value: Double(batch.phase == "preview" ? batch.previewReady + batch.previewFailed
+                                           : batch.releasing ? batch.released ?? 0 : batch.archived + batch.skipped),
                              total: Double(max(1, batch.phase == "preview" ? batch.photoCount : batch.fileCount)))
             }
             HStack {
@@ -372,10 +375,21 @@ struct ImportsView: View {
                 if batch.status != "archived", batch.destination != nil, batch.phase == "preview", batch.previewsFinished {
                     Button("Review archive…") { archiveReview = batch }.disabled(model.importActive)
                 }
+                if batch.canFreeSpace {
+                    Button("Free up space…") { releaseReview = batch }.disabled(model.importActive)
+                        .accessibilityIdentifier("free-up-space")
+                }
             }.buttonStyle(.bordered).disabled(!model.workflowWritable)
             if batch.status == "archived" {
-                Text("Verified copies: \(bytes(batch.archivedBytes)). Source files remain in their original folders.")
+                Text("Verified copies: \(bytes(batch.archivedBytes)). \(Self.localOriginals(batch))")
                     .font(.caption).foregroundStyle(LatentStyle.success)
+                if batch.error != nil, !batch.failures.isEmpty {
+                    DisclosureGroup("Why files stay on this Mac") {
+                        ForEach(Array(batch.failures.enumerated()), id: \.offset) { _, failure in
+                            Text("\(failure.name): \(failure.message)").font(.caption).textSelection(.enabled)
+                        }
+                    }.font(.caption)
+                }
             }
         }
         .card()
@@ -393,7 +407,7 @@ struct ImportsView: View {
             }
             Text(batch.destination?.cloud == nil
                  ? "Each disk copy is verified by checksum. Keep the source connected until the batch finishes."
-                 : "Each cloud copy must be confirmed before the next file. Keep CloudDrive and the source connected; pending uploads can be resumed.")
+                 : "The upload runs in the background, so you can rate and develop meanwhile. Each cloud copy must be confirmed before the next file. Keep CloudDrive and the source connected; pending uploads can be resumed.")
                 .foregroundStyle(.secondary)
             Text("Originals remain in place. AI search is a separate step.").font(.callout)
             HStack {
@@ -401,6 +415,35 @@ struct ImportsView: View {
                 Spacer()
                 Button("Copy & verify") { model.importAction(batch, action: "archive"); archiveReview = nil }
                     .buttonStyle(.borderedProminent).disabled(!model.workflowWritable || model.importActive)
+            }
+        }.padding(28).frame(width: 580)
+    }
+
+    static func localOriginals(_ batch: PhotoImport) -> String {
+        guard let released = batch.released, released > 0 else { return "Source files remain in their original folders." }
+        let moved = "\(released.formatted()) local \(released == 1 ? "original" : "originals") (\(PhotoFormatting.bytes(batch.releasedBytes ?? 0))) moved to the Trash."
+        return released < batch.archived ? "\(moved) The others remain in their original folders." : moved
+    }
+
+    private func releaseConfirmation(_ batch: PhotoImport) -> some View {
+        let files = batch.archived - (batch.released ?? 0)
+        return VStack(alignment: .leading, spacing: 18) {
+            Text("Free up space from \(batch.title)?").font(.title2.bold())
+            Text("Move \(files.formatted()) local \(files == 1 ? "original" : "originals") (\(bytes(batch.archivedBytes - (batch.releasedBytes ?? 0)))) to the Trash. The verified copies stay in:")
+            Text(batch.destination?.path ?? "").font(.callout.monospaced()).textSelection(.enabled)
+            Text("Latent first compares each file with its cloud copy again. A file that changed, or that the cloud cannot confirm, stays on this Mac together with its edits.")
+                .foregroundStyle(.secondary)
+            Text("Ratings, captions, and develop settings do not change. Develop downloads a RAW file again when you open it.")
+                .foregroundStyle(.secondary)
+            Text("The space is free after you empty the Trash in Finder. Until then you can put the files back.").font(.callout)
+            HStack {
+                Button("Cancel") { releaseReview = nil }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Check & move to Trash", role: .destructive) {
+                    model.importAction(batch, action: "release"); releaseReview = nil
+                }
+                .buttonStyle(.glassProminent).disabled(!model.workflowWritable || model.importActive)
+                .accessibilityIdentifier("confirm-free-up-space")
             }
         }.padding(28).frame(width: 580)
     }

@@ -362,6 +362,21 @@ extension SharedLibraryTests {
         try await settle(model)
     }
 
+    @Test func previewingASetGetsOnlyItsOwnPhotosReady() async throws {
+        let model = try await makeModel()
+        model.setSelection([2, 5, 9], primary: 2)
+        try press(model, " ", code: 49)
+        #expect(model.previewNeighbours.map(\.id) == [5, 9])
+        try press(model, "e")
+        try press(model, "e")
+        #expect(model.previewPhoto?.id == 9 && model.previewNeighbours.map(\.id) == [5])
+        try press(model, " ", code: 49)
+        #expect(model.previewNeighbours.isEmpty)
+        model.selectPhoto(5)
+        try press(model, " ", code: 49)
+        #expect(model.previewNeighbours.map(\.id) == [6, 7, 4])
+    }
+
     @Test func aPhotoThatLeavesTheFilterGivesItsPlaceToTheNextSelectedOne() async throws {
         let model = try await makeModel()
         model.showOnly(flag: .unmarked)

@@ -22,7 +22,6 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from uuid import UUID
 
 from .curator import build_grounded_curator_report, build_grounded_motif_report
-from .develop import OriginalsCache
 from .editing import DEFAULT_EDITING_DIR, EditingManager
 from .embedding_backends import (
     EMBEDDINGGEMMA,
@@ -45,7 +44,8 @@ from .embeddinggemma import (
     check_files,
     load_runtime_config,
 )
-from .errors import ConfigurationError
+from .errors import CloudUnavailableError, ConfigurationError
+from .filesystem import LocalCopySource, range_source
 from .filters import matching_ids, photo_filters
 from .gemini import (
     GEMINI_STORE_NAME,
@@ -56,7 +56,10 @@ from .gemini import (
 )
 from .imports import ImportManager
 from .ingest import FolderIndexer
-from .locations import LocationsStore
+from .locations import LocationsStore, row_asset
+from .models import RemoteAsset
+from .originals import OriginalsCache
+from .previews import PreviewFetcher
 from .search import SemanticSearch, VectorIndex
 from .search_history import SearchHistory
 from .sequence_links import SequenceLinks
@@ -84,7 +87,7 @@ _TRASH_PATH = re.compile(r"^/api/trash/([a-f0-9-]+)/(restore|resume)$")
 _TIMELAPSE_PATH = re.compile(r"^/api/timelapse/([a-f0-9]{64})$")
 _IMPORT_PATH = re.compile(
     r"^/api/imports/([a-f0-9-]+)/"
-    r"(start|resume|pause|destination|archive|retry_previews|cancel|remove)$"
+    r"(start|resume|pause|destination|archive|release|retry_previews|cancel|remove)$"
 )
 _EMBEDDING_RUN_PATH = re.compile(r"^/api/embedding-runs/([a-f0-9-]+)/(start|resume|pause)$")
 _BACKEND_VALIDATE_PATH = re.compile(r"^/api/search-backends/([a-z0-9-]+)/validate$")
@@ -174,6 +177,7 @@ class LibraryServer(ThreadingHTTPServer):
                 self.workspace_dir, files_dir=editing_dir, locations=self.locations
             )
             self.originals = OriginalsCache(self.state_dir, self._open_original)
+            self.previews = PreviewFetcher(self.state_dir, self._open_preview_source)
             self.trash = PhotoTrash(self.locations)
             self.imports = ImportManager(self.locations)
             self.folder_indexer = FolderIndexer(self.locations, self.imports)
@@ -186,10 +190,56 @@ class LibraryServer(ThreadingHTTPServer):
             raise
 
     def _open_original(self, record: dict[str, Any]) -> Any:
+        """Read through CloudDrive's API where there is one; its mount can block for minutes."""
         item = {**record, **self.locations.reference(record)}
-        return self.editing.original_source(item).source(record["remote_path"])
+        failure = None
+        if (item["source"].get("folder") or {}).get("cloud"):
+            try:
+                return range_source(item["source"], self._catalog_asset(record))
+            except CloudUnavailableError:
+                raise
+            except ConfigurationError as error:
+                # The original may have moved to its verified archive copy.
+                failure = error
+        try:
+            return self.editing.original_source(item).source(record["remote_path"])
+        except ConfigurationError as error:
+            raise failure or error from None
+
+    def in_cloud(self, record: dict[str, Any]) -> bool:
+        """Whether opening the original means a download, so that starting early helps."""
+        try:
+            reference = self.locations.reference(record)
+        except ValueError:
+            return False
+        source = reference["source"]
+        folder = source.get("folder")
+        if not folder:
+            return bool(source.get("legacy"))
+        if folder.get("cloud"):
+            return True
+        if (Path(folder["path"]) / reference["archive_relative"]).exists():
+            return False
+        receipt = self.imports.copies.get(record["provider"], record["remote_path"])
+        return bool(receipt and receipt["cloud_path"])
+
+    def _open_preview_source(self, record: dict[str, Any]) -> Any:
+        if path := self.originals.local_path(record):
+            return LocalCopySource(path, self._catalog_asset(record))
+        return self._open_original(record)
+
+    def _catalog_asset(self, record: dict[str, Any]) -> RemoteAsset:
+        with StateStore(self.state_dir) as store:
+            row = store.connection.execute(
+                "SELECT * FROM assets WHERE id=?", (record["id"],)
+            ).fetchone()
+        if row is None:
+            raise ConfigurationError("This photo is no longer in the library")
+        return row_asset(row)
 
     def server_close(self) -> None:
+        if previews := getattr(self, "previews", None):
+            previews.close()
         if originals := getattr(self, "originals", None):
             originals.close()
         if imports := getattr(self, "imports", None):
@@ -457,6 +507,11 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                 self._serve_curator_motifs(parse_qs(parsed.query))
             elif parsed.path == "/api/develop/originals":
                 self._serve_originals(parse_qs(parsed.query))
+            elif parsed.path == "/api/originals/selection":
+                self._require_search_access()
+                self._send_selection()
+            elif parsed.path == "/api/previews":
+                self._serve_previews(parse_qs(parsed.query))
             elif match := _DEVELOP_PATH.fullmatch(parsed.path):
                 self._serve_develop(int(match.group(1)))
             elif parsed.path == "/api/editing":
@@ -769,6 +824,10 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"batch": batch})
             elif method == "POST" and parsed.path == "/api/develop/originals":
                 self._request_originals(self._read_json_body())
+            elif method == "POST" and parsed.path == "/api/originals/selection":
+                self._download_selection(self._read_json_body())
+            elif method == "POST" and parsed.path == "/api/previews":
+                self._request_previews(self._read_json_body())
             elif method == "PUT" and (match := _DEVELOP_PATH.fullmatch(parsed.path)):
                 self._save_develop(int(match.group(1)), self._read_json_body())
             elif method == "PATCH" and parsed.path == "/api/annotations":
@@ -1039,11 +1098,53 @@ class LibraryRequestHandler(BaseHTTPRequestHandler):
         fields = {"asset_ids", "expected_data_id"}
         _validate_json_keys(payload, allowed=fields, required=fields)
         self._validate_workspace_identity(payload)
-        if len(_integer_list(payload["asset_ids"], "asset_ids", maximum=500)) > 4:
-            raise ValueError("request at most 4 originals")
-        records = self._selected_records(payload)
+        ids = _optional_ids(payload, maximum=4)
+        # No photo at all stops the current copy, whose finished part stays for later.
+        records = self._selected_records(payload) if ids else []
         self.server.originals.request(records)
         self._send_originals(records)
+
+    def _download_selection(self, payload: dict[str, Any]) -> None:
+        fields = {"asset_ids", "expected_data_id"}
+        _validate_json_keys(payload, allowed=fields, required=fields)
+        self._validate_workspace_identity(payload)
+        ids = _optional_ids(payload, maximum=500)
+        self.server.originals.download(self._selected_records(payload) if ids else [])
+        self._send_selection()
+
+    def _send_selection(self) -> None:
+        self._send_json({
+            **self.server.originals.selection(), "data_id": self.server.service_info["data_id"],
+        })
+
+    def _request_previews(self, payload: dict[str, Any]) -> None:
+        fields = {"asset_ids", "expected_data_id"}
+        _validate_json_keys(payload, allowed=fields, required=fields)
+        self._validate_workspace_identity(payload)
+        ids = _optional_ids(payload, maximum=8)
+        records = self._selected_records(payload) if ids else []
+        self.server.previews.request(records)
+        self._send_previews(records)
+
+    def _serve_previews(self, query: dict[str, list[str]]) -> None:
+        self._require_search_access()
+        ids = [int(value) for value in (_single(query, "ids") or "").split(",") if value]
+        self._send_previews(self._selected_records({"asset_ids": ids}))
+
+    def _send_previews(self, records: list[dict[str, Any]]) -> None:
+        self._send_json({
+            "previews": [
+                {
+                    "asset_id": record["id"],
+                    "preview_url": "/media/" + quote(record["preview_path"], safe="/")
+                    if record["preview_path"] else None,
+                    "in_cloud": self.server.in_cloud(record),
+                    **self.server.previews.status(record),
+                }
+                for record in records
+            ],
+            "data_id": self.server.service_info["data_id"],
+        })
 
     def _serve_originals(self, query: dict[str, list[str]]) -> None:
         self._require_search_access()
@@ -1914,6 +2015,13 @@ def _integer_list(value: Any, field: str, *, maximum: int) -> list[int]:
     if len(value) != len(set(value)):
         raise ValueError(f"{field} values must be unique")
     return value
+
+
+def _optional_ids(payload: dict[str, Any], *, maximum: int) -> list[int]:
+    """Photo IDs for a work list, where an empty list stops the work."""
+    if payload["asset_ids"] == []:
+        return []
+    return _integer_list(payload["asset_ids"], "asset_ids", maximum=maximum)
 
 
 def _string_list(value: Any, field: str, *, maximum: int) -> list[str]:

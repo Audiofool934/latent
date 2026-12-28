@@ -107,6 +107,7 @@ struct LatentApp: App {
                 Button("Export Photo…") { model.develop.showingExport = true }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(!model.developing || !model.develop.canEdit)
+                Toggle("Download RAW of Viewed Cloud Photos", isOn: $model.fetchesViewedOriginals)
                 Button(model.showingPhotoInfo ? "Hide Photo Info" : "Show Photo Info") { model.showingPhotoInfo.toggle() }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(model.selectedPhoto == nil || model.showingSequences || model.showingEditing || model.showingCurator || model.showingMotifs)

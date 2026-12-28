@@ -122,6 +122,11 @@ final class LibraryModel {
     var showingPhotoInfo = false {
         didSet { preferences.set(showingPhotoInfo, forKey: "showingPhotoInfo") }
     }
+    /// Downloads the RAW file of a cloud photo that stays on screen, so Develop opens sooner.
+    var fetchesViewedOriginals: Bool {
+        didSet { preferences.set(fetchesViewedOriginals, forKey: "fetchesViewedOriginals") }
+    }
+    let originalsDownload: OriginalsDownloadModel
     var photoInfoPositionReset = UUID()
     var showingPhotoCaption = false
     var previewPagingError: String?
@@ -201,6 +206,8 @@ final class LibraryModel {
         self.preferences = preferences
         develop = DevelopModel(client: client, preferences: preferences)
         advancesAfterGrading = preferences.bool(forKey: "advancesAfterGrading")
+        originalsDownload = OriginalsDownloadModel(client: client)
+        fetchesViewedOriginals = preferences.object(forKey: "fetchesViewedOriginals") as? Bool ?? true
         showingPhotoInfo = preferences.bool(forKey: "showingPhotoInfo")
         searchOrder = preferences.string(forKey: "searchOrder").flatMap(PhotoSearchOrder.init(rawValue:))
             ?? (preferences.bool(forKey: "moreVariety") ? .variety : .closest)
@@ -210,6 +217,7 @@ final class LibraryModel {
             self?.annotationsSaved(updated, drained: drained, rating: rating, caption: caption, flag: flag)
         }
         develop.notify = { [weak self] in self?.showNotice($0) }
+        originalsDownload.notify = { [weak self] in self?.showNotice($0) }
         develop.didSave = { [weak self] id, developed in
             guard let self, let index = position(of: id),
                   (photos[index].developed ?? false) != developed else { return }
@@ -223,13 +231,17 @@ final class LibraryModel {
     var selectedPhotos: [Photo] { selectedIDs.compactMap(position(of:)).sorted().map { photos[$0] } }
     var selectedPhoto: Photo? { selectedID.flatMap(position(of:)).map { photos[$0] } }
 
+    /// The photos that paging reaches next, the likeliest first.
+    @ObservationIgnored private(set) var previewNeighbours: [Photo] = []
+
     private func preloadPreviews(after last: Photo?) {
         // Several selected photos open as a set of their own, which paging stays within.
         let shown = previewScope?.compactMap(position(of:)).map { photos[$0] }
         func place(_ id: Int) -> Int? { shown.map { $0.firstIndex { $0.id == id } } ?? position(of: id) }
-        guard let previewPhoto, let index = place(previewPhoto.id) else { preloader.stop(); return }
+        guard let previewPhoto, let index = place(previewPhoto.id) else { previewNeighbours = []; preloader.stop(); return }
         let backwards = last.flatMap { place($0.id) }.map { $0 > index } ?? false
-        preloader.show(previewPhoto, neighbours: PreviewPreloader.neighbours(of: index, in: shown ?? photos, backwards: backwards), client: client)
+        previewNeighbours = PreviewPreloader.neighbours(of: index, in: shown ?? photos, backwards: backwards)
+        preloader.show(previewPhoto, neighbours: previewNeighbours, client: client)
     }
 
     var isSemanticSearch: Bool {
@@ -1247,6 +1259,18 @@ final class LibraryModel {
             setSelection(Set(previewScope), primary: photo.id)
             selectionRequest = UUID()
         } else { selectPhoto(photo.id) }
+    }
+
+    var selectedRAWPhotos: [Photo] { gradingPhotos.filter(\.isRAW) }
+
+    var canDownloadSelection: Bool {
+        service.isConnected && (1...OriginalsDownloadModel.maximum).contains(selectedRAWPhotos.count)
+    }
+
+    /// Copies the selected RAW files from the cloud to this Mac before the user needs them.
+    func downloadSelection() {
+        guard canDownloadSelection, let dataID = service.identity?.dataId else { return }
+        originalsDownload.start(selectedRAWPhotos.map(\.id), dataID: dataID)
     }
 
     func togglePreview() {
