@@ -4,6 +4,8 @@ import re
 
 HEIF_EXTENSIONS = {"hif", "heic", "heif"}
 JPEG_EXTENSIONS = {"jpg", "jpeg"}
+# A camera writes these beside a RAW file of the same name for the same shot.
+CAMERA_PICTURE_EXTENSIONS = JPEG_EXTENSIONS | HEIF_EXTENSIONS
 # Camera RAW formats whose embedded JPEG previews Latent extracts through ExifTool.
 RAW_PHOTO_EXTENSIONS = {
     "arw",

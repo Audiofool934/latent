@@ -302,7 +302,7 @@ struct ImportsView: View {
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }
             if let paired = batch.pairedCount, paired > 0 {
-                Text("\(paired.formatted()) RAW+JPEG \(paired == 1 ? "pair shows" : "pairs show") as one photo; the JPEGs are archived with their RAW")
+                Text("\(paired.formatted()) \(paired == 1 ? "photo has" : "photos have") a camera JPEG or HEIF beside the RAW; each pair shows as one photo and is archived together")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let derived = batch.derivativeCount, derived > 0 {

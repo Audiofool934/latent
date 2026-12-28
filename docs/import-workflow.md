@@ -31,8 +31,9 @@ Selecting the same unchanged folders reopens their existing preview batch; new o
 The legacy scan API delegates to the same import worker, which scans the folder and then builds its previews, so its work appears and can be paused in Imports.
 
 A JPEG beside a supported RAW with the same filename stem, such as `DSC00001.JPG` and `DSC00001.ARW` or `IMG_0001.JPG` and `IMG_0001.CR3`, is the camera's JPEG of that shot.
-The RAW shows the shot in the library with its embedded preview, and the JPEG gets no separate photo or preview.
-The batch counts these pairs, and the JPEG is still archived with its RAW.
+The same holds for a camera HEIF, such as `DSC00001.HIF`.
+The RAW shows the shot in the library with its embedded preview, and the other file gets no separate photo or preview.
+The batch counts these pairs, and the JPEG or HEIF is still archived with its RAW.
 Sony video thumbnails such as `C0423T01.JPG` and DxO exports such as `DSC00605_DxO.jpg` or `DSC00605_DxO_1.tif` are derived files.
 They get no photo or preview, but they are archived.
 A DxO export is archived beside the RAW it came from; one without its RAW in the folder, and every video thumbnail, goes to `Undated`, as videos do.

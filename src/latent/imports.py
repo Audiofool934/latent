@@ -22,8 +22,8 @@ from .filesystem import filesystem_asset, range_source
 from .folder_output import copy_finished_photo, sha256
 from .folder_output import destination as copy_destination
 from .formats import (
+    CAMERA_PICTURE_EXTENSIONS,
     EXPORT_SUFFIX,
-    JPEG_EXTENSIONS,
     PHOTO_EXTENSIONS,
     RAW_PHOTO_EXTENSIONS,
     SIDECAR_EXTENSIONS,
@@ -502,7 +502,7 @@ class ImportManager:
                     if not path.is_file():
                         continue
                     included.append((path, name, path.suffix.lower().lstrip("."), info))
-                # A camera JPEG beside a RAW of the same name is the same shot; the RAW shows it.
+                # A camera JPEG or HEIF beside a RAW of the same name is the same shot.
                 raw_stems = {
                     path.stem.casefold()
                     for path, _, ext, _ in included
@@ -511,7 +511,7 @@ class ImportManager:
                 for path, name, ext, info in included:
                     role = (
                         "pair"
-                        if ext in JPEG_EXTENSIONS and path.stem.casefold() in raw_stems
+                        if ext in CAMERA_PICTURE_EXTENSIONS and path.stem.casefold() in raw_stems
                         else "derivative"
                         if ext in PHOTO_EXTENSIONS - RAW_PHOTO_EXTENSIONS
                         and is_derivative(path.stem)
@@ -899,7 +899,7 @@ class ImportManager:
 
     @staticmethod
     def _companion(item: dict, items: list[dict]) -> dict | None:
-        """The file a sidecar, paired camera JPEG or DxO export is archived beside."""
+        """The file a sidecar, paired camera picture or DxO export is archived beside."""
         if item["role"] not in {"sidecar", "pair", "derivative"}:
             return None
         relative = PurePosixPath(item["relative"])

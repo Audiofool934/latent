@@ -1030,6 +1030,22 @@ def test_video_thumbnails_and_dxo_exports_are_archived_but_not_shown(tmp_path, m
         manager.close()
 
 
+def test_a_camera_heif_beside_its_raw_is_the_same_shot(tmp_path):
+    camera = tmp_path / "r5"
+    camera.mkdir()
+    for name in ("DSC00001.ARW", "DSC00001.HIF", "dsc00002.arw", "DSC00002.heic", "DSC00003.HIF"):
+        (camera / name).write_bytes(name.encode())
+    manager = ImportManager(LocationsStore(tmp_path / "workspace", tmp_path / "state"))
+    try:
+        batch = prepared(manager, [str(camera)])
+        # A HEIF without a RAW of the same name stays a photo.
+        assert (batch["photo_count"], batch["paired_count"]) == (3, 2)
+        photos = {i["name"] for i in manager.files(batch["id"]) if i["role"] == "photo"}
+        assert photos == {"DSC00001.ARW", "dsc00002.arw", "DSC00003.HIF"}
+    finally:
+        manager.close()
+
+
 def test_non_arw_raw_formats_pair_jpegs_dxo_exports_and_sidecars(tmp_path, monkeypatch):
     from latent.formats import RAW_PHOTO_EXTENSIONS
     from latent.models import PreviewLocation, ProbeResult
