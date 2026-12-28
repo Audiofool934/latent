@@ -81,11 +81,16 @@ struct InteractionBenchmarks {
 
         try await measureSteps(model, window, label: "\(model.photos.count) photos")
         var pages: [Double] = []
-        while model.photos.count < 5000, let page = model.loadMore() {
+        let collection = try #require(find(PhotoCollectionView.self, in: window.contentView))
+        while model.photos.count < 5000 {
+            let start = ContinuousClock.now
+            guard let page = model.loadMore() else { break }
             await page.value
-            pages.append(time { settle(window) })
+            try await wait { collection.numberOfItems(inSection: 0) == model.photos.count }
+            settle(window)
+            pages.append(start.duration(to: .now) / .milliseconds(1))
         }
-        report("show one more page", pages)
+        report("load and show one more page", pages)
         try await measureSteps(model, window, label: "\(model.photos.count) photos")
         try await measureScroll(window)
 

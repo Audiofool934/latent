@@ -211,10 +211,16 @@ struct PhotoPreviewViewport: NSViewRepresentable {
 @MainActor final class PhotoPreviewCanvas: PhotoZoomCanvas {
     private var photoID: Int?
     private var sourceImage: CGImage?
-    private var drawingImage: NSImage?
+    /// The graphics processor scales the photo. Drawing it on the main thread took longer than a frame,
+    /// for each new photo and for every step of a pan or zoom.
+    private let picture = CALayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        layerContentsRedrawPolicy = .never
+        picture.contentsGravity = .resize
+        picture.minificationFilter = .trilinear
+        layer?.addSublayer(picture)
         setAccessibilityLabel("Photo preview")
         setAccessibilityIdentifier("photo-preview-canvas")
     }
@@ -228,14 +234,19 @@ struct PhotoPreviewViewport: NSViewRepresentable {
         }
         if sourceImage !== image {
             sourceImage = image
-            drawingImage = NSImage(cgImage: image, size: CGSize(width: image.width, height: image.height))
+            withoutAnimation { picture.contents = image }
         }
         apply(zoom: zoom)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.current?.imageInterpolation = .high
-        drawingImage?.draw(in: geometry.imageFrame, from: .zero, operation: .sourceOver,
-                           fraction: 1, respectFlipped: true, hints: nil)
+    override func redraw() {
+        withoutAnimation { picture.frame = geometry.imageFrame }
+    }
+
+    private func withoutAnimation(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
     }
 }

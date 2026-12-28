@@ -564,7 +564,7 @@ extension LibraryModel {
 
     /// The next photos in the direction in which the view moves.
     private func upcoming(from photo: Photo, after last: Photo? = nil) -> [Photo] {
-        guard let index = photos.firstIndex(where: { $0.id == photo.id }) else { return [] }
+        guard let index = position(of: photo.id) else { return [] }
         if let last, photos.indices.contains(index + 1), photos[index + 1].id == last.id {
             return photos[max(0, index - 2)..<index].reversed()
         }
