@@ -16,7 +16,7 @@ struct SearchHistoryView: View {
                 }
             }
             if let error = model.searchHistoryError {
-                Text(error).font(.caption).foregroundStyle(.orange)
+                Text(error).font(.caption).foregroundStyle(LatentStyle.warning)
             }
             if model.searchHistory.isEmpty && !model.searchHistoryLoading {
                 VStack(spacing: 8) {
@@ -75,11 +75,11 @@ private struct SearchHistoryRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
-                        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                         if !entry.filters.isEmpty {
-                            Text(entry.filters.summary).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                            Text(entry.filters.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        if !entry.reusable { Text("Saved with another search engine").font(.caption2).foregroundStyle(.orange) }
+                        if !entry.reusable { Text("Saved with another search engine").font(.caption2).foregroundStyle(LatentStyle.warning) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())

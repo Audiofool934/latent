@@ -29,21 +29,10 @@ struct LibraryView: View {
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 460)
         } detail: {
             VStack(spacing: 0) {
-                header
                 if !model.service.isConnected { serviceBanner }
                 if model.annotationQueue.errorMessage != nil || model.annotationQueue.hasUndurableEdits { annotationBanner }
                 if let error = model.errorMessage { errorBanner(error) }
-                if let batch = model.currentImport, !model.showingSequences {
-                    HStack {
-                        Text("\(batch.label) · \(batch.previewReady.formatted()) / \(batch.photoCount.formatted()) previews")
-                            .font(.callout).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Refresh photos") {
-                            model.navigate(to: model.source, preservingSelection: true, retainingPhotos: true, filters: model.searchFilters)
-                        }
-                        Button("Import details") { model.openImports() }
-                    }.padding(.horizontal, 24).padding(.vertical, 8)
-                }
+                if !model.showingSequences { contextRow }
                 if model.showingSequences {
                     SequenceOverview(model: model)
                 } else {
@@ -59,9 +48,10 @@ struct LibraryView: View {
                     .overlay(alignment: .bottomLeading) {
                         if model.showingPhotoCaption && model.selectedPhoto != nil {
                             PhotoCaptionCard(model: model, caption: $captionDraft)
-                                .padding(.leading, 24).padding(.bottom, 12)
+                                .padding(.leading, LatentStyle.margin).padding(.bottom, 12)
                         }
                     }
+                    .overlay(alignment: .bottom) { notice }
                     .background(PhotoInfoPanel(model: model,
                         requested: model.showingPhotoInfo && model.selectedPhoto != nil
                             && !model.showingEditing && !model.showingLocations && !model.showingTrash && !model.showingImports
@@ -74,20 +64,28 @@ struct LibraryView: View {
                             .frame(maxWidth: 1060)
                             .opacity(model.selectedPhoto == nil ? 0 : 1)
                             .accessibilityHidden(model.selectedPhoto == nil)
-                            .padding(.horizontal, 24)
+                            .padding(.horizontal, LatentStyle.margin)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }.frame(height: 80)
                 }
             }
+            .overlay(alignment: .bottom) { if model.showingSequences { notice } }
             .frame(minWidth: 690)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .background(Color(nsColor: GalleryAppearance.canvas))
             .background(GalleryKeyboard(model: model).frame(width: 0, height: 0))
             .toolbarBackground(.hidden, for: .windowToolbar)
             .toolbar {
+                ToolbarItem(placement: .navigation) { titleBlock }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { searchField.disabled(!model.service.isConnected) }
+                if model.isLoading || model.isPaging || model.isPreviewPaging || model.annotationQueue.isSaving {
+                    ToolbarItem { ProgressView().controlSize(.small).accessibilityLabel("Working") }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+                if !model.showingSequences { photoToolbar }
             }
-            .navigationTitle("")
+            .navigationTitle(model.title)
+            .toolbar(removing: .title)
         }
         .confirmationDialog("Discard pending edits?", isPresented: $discardingAnnotations) {
             Button("Discard pending edits", role: .destructive) { model.discardAnnotations() }
@@ -150,67 +148,68 @@ struct LibraryView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             List {
-                Section {
+                Section("Library") {
                     sidebarButton("Imports", symbol: "square.and.arrow.down", selected: model.currentImport != nil && !model.showingSequences) {
                         model.openImports()
-                    }
-                    DisclosureGroup(isExpanded: $timelineExpanded) {
-                        ForEach(model.years, id: \.self) { year in archiveYear(year) }
-                    } label: {
-                    sidebarButton("Timeline", symbol: "calendar",
-                                  selected: model.libraryNavigationSelected) {
-                        model.navigate(to: .library(date: nil))
-                    }
                     }
                     sidebarButton("Starred", symbol: "star", selected: model.source == .starred && !model.showingSequences) {
                         model.navigate(to: .starred)
                     }
-                    sidebarButton("Visual motifs", symbol: "square.grid.3x3", selected: false) {
-                        model.openMotifs()
-                    }
                     sidebarButton("Editing", symbol: "slider.horizontal.3", selected: false, access: .retainedEditing) {
                         model.showingEditing = true
                     }
-                    sidebarButton("Locations", symbol: "externaldrive", selected: false) {
-                        model.showingLocations = true
+                    DisclosureGroup(isExpanded: $timelineExpanded) {
+                        ForEach(model.years, id: \.self) { year in archiveYear(year) }
+                    } label: {
+                        sidebarButton("Timeline", symbol: "calendar", selected: model.libraryNavigationSelected) {
+                            model.navigate(to: .library(date: nil))
+                        }
                     }
                     DisclosureGroup(isExpanded: $sequencesExpanded) {
                         SequenceSidebar(model: model)
                     } label: {
-                    sidebarButton("Sequences", symbol: "rectangle.stack",
-                                  selected: model.showingSequences && model.selectedSequenceFolderID == nil) { model.showSequences() }
-                        .modifier(SequenceDropDestination(model: model, folderID: nil))
-                        .contextMenu {
-                            Button("New folder…") { model.openFolderEditor() }
-                            Button("New sequence…") { model.newSequence(in: nil) }
-                            Button("New smart sequence…") { model.newSmartSequence() }
-                        }
+                        sidebarButton("Sequences", symbol: "rectangle.stack",
+                                      selected: model.showingSequences && model.selectedSequenceFolderID == nil) { model.showSequences() }
+                            .modifier(SequenceDropDestination(model: model, folderID: nil))
+                            .contextMenu {
+                                Button("New folder…") { model.openFolderEditor() }
+                                Button("New sequence…") { model.newSequence(in: nil) }
+                                Button("New smart sequence…") { model.newSmartSequence() }
+                            }
+                    }
+                }
+                Section("Tools") {
+                    sidebarButton("Visual motifs", symbol: "square.grid.3x3", selected: false) {
+                        model.openMotifs()
+                    }
+                    sidebarButton("Time-lapses", symbol: "timelapse", selected: false, access: .retainedEditing) {
+                        model.showingTimelapses = true
+                    }
+                    sidebarButton("Locations", symbol: "externaldrive", selected: false) {
+                        model.showingLocations = true
                     }
                 }
             }
             .listStyle(.sidebar)
-            HStack {
+            HStack(spacing: 2) {
                 Text(model.summary.map { "\($0.cachedAssets.formatted()) photos" } ?? "Library not loaded")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { model.showingTimelapses = true } label: { Image(systemName: "puzzlepiece.extension") }
-                    .buttonStyle(.plain).help("Time-lapse organizer")
-                    .accessibilityLabel("Time-lapse organizer")
-                Button { model.showingTrash = true } label: { Image(systemName: "trash") }
-                    .buttonStyle(.plain).help("Open Latent Trash").accessibilityLabel("Open Latent Trash")
+                    .font(.caption).lineLimit(1)
+                Spacer(minLength: 6)
+                Button { model.showingTrash = true } label: { Image(systemName: "trash").frame(width: 28, height: 26) }
+                    .buttonStyle(IconButtonStyle()).help("Open Latent Trash").accessibilityLabel("Open Latent Trash")
                 Menu {
                     Button("New sequence…") { model.openSequenceEditor() }
                     Button("New folder…") { model.openFolderEditor(parentID: model.showingSequences ? model.selectedSequenceFolderID : nil) }
                     Button("New smart sequence…") { model.newSmartSequence(folderID: model.showingSequences ? model.selectedSequenceFolderID : nil) }
-                } label: { Image(systemName: "plus") }
-                    .menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "plus").frame(width: 28, height: 26) }
+                    .menuStyle(.button).buttonStyle(IconButtonStyle()).menuIndicator(.hidden).fixedSize()
                     .help("New sequence or folder")
                     .accessibilityLabel("New sequence or folder")
                     .disabled(!model.workspaceWritable || model.isSaving)
             }
-            .padding(16)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 10)
         }
-        .navigationTitle("")
     }
 
     private func archiveYear(_ year: String) -> some View {
@@ -223,7 +222,7 @@ struct LibraryView: View {
                 archiveMonth(month, days: months[month] ?? [])
             }
         } label: {
-            archiveButton(year, title: year, count: months.values.flatMap { $0 }.reduce(0) { $0 + $1.assetCount }, symbol: "calendar")
+            archiveButton(year, title: year, count: months.values.flatMap { $0 }.reduce(0) { $0 + $1.assetCount })
         }
     }
 
@@ -245,21 +244,16 @@ struct LibraryView: View {
         archiveButton(day.captureDate, title: PhotoFormatting.dayOfMonth(day.captureDate), count: day.assetCount)
     }
 
-    private func archiveButton(_ period: String, title: String, count: Int, symbol: String? = nil) -> some View {
+    private func archiveButton(_ period: String, title: String, count: Int) -> some View {
         Button {
             model.navigate(to: .library(date: period))
         } label: {
             HStack {
-                if let symbol { Image(systemName: symbol) }
-                Text(title)
+                Text(title).lineLimit(1)
                 Spacer(minLength: 6)
-                Text(count.formatted()).foregroundStyle(.secondary).font(.caption)
+                Text(count.formatted()).foregroundStyle(.secondary).font(.caption).monospacedDigit()
             }
-            .padding(.vertical, 2)
-            .padding(.horizontal, 7)
-            .background(model.selectedDate == period ? Color(nsColor: GalleryAppearance.accent).opacity(0.15) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            .sidebarRow(selected: model.selectedDate == period)
         }
         .buttonStyle(.plain)
         .disabled(!SidebarAccess.liveLibrary.isEnabled(isConnected: model.service.isConnected))
@@ -273,12 +267,7 @@ struct LibraryView: View {
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .fontWeight(selected ? .semibold : .regular)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4).padding(.horizontal, 7)
-                .background(selected ? Color(nsColor: GalleryAppearance.accent).opacity(0.17) : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
+                .lineLimit(1).sidebarRow(selected: selected)
         }
         .buttonStyle(.plain)
         .disabled(!access.isEnabled(isConnected: model.service.isConnected))
@@ -356,11 +345,11 @@ struct LibraryView: View {
                     .buttonStyle(.plain).accessibilityLabel("Clear search")
             }
         }
-        .font(.system(size: 14))
+        .font(.system(size: 13))
         .padding(.horizontal, 13).padding(.vertical, 8)
-        .frame(width: min(600, max(280, detailWidth * 0.55)))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(referenceDropTargeted ? Color.accentColor : .clear, lineWidth: 2))
+        .frame(width: min(560, max(280, detailWidth * 0.46)))
+        .glassEffect(.regular, in: Capsule())
+        .overlay(Capsule().stroke(referenceDropTargeted ? Color.accentColor : .clear, lineWidth: 2))
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first, url.isFileURL else { return false }
             model.loadReferenceImage(url)
@@ -368,62 +357,81 @@ struct LibraryView: View {
         } isTargeted: { referenceDropTargeted = $0 }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 12) {
-                    Text(model.title).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                    if model.summary != nil {
-                        Text(model.subtitle).foregroundStyle(.secondary).font(.system(size: 12)).lineLimit(1)
-                    }
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(model.title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                .accessibilityAddTraits(.isHeader)
+            if model.summary != nil {
+                Text(model.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(width: min(300, max(130, detailWidth * 0.2)), alignment: .leading)
+        .padding(.leading, 19).help(model.title)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("library-title")
+    }
+
+    @ToolbarContentBuilder private var photoToolbar: some ToolbarContent {
+        if case .timelapse = model.source {
+            ToolbarItem { Button("Back to photos", systemImage: "arrow.uturn.backward") { model.closeTimelapse() }
+                .help("Back to photos") }
+        } else if let sequence = model.activeSequence {
+            ToolbarItem { Button("Edit sequence", systemImage: "pencil") { model.openSequenceEditor(editing: sequence) }
+                .help("Edit sequence").disabled(!model.workspaceWritable) }
+        }
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            Button("Previous photo", systemImage: "chevron.left") { finishTextEntry(); model.stepPhoto(by: -1) }
+                .disabled(!canStepPhoto(-1)).help("Previous photo (W)")
+            Button("Next photo", systemImage: "chevron.right") { finishTextEntry(); model.stepPhoto(by: 1) }
+                .disabled(!canStepPhoto(1)).help("Next photo (E)")
+            Button(model.previewPhoto == nil ? "Open preview" : "Back to gallery",
+                   systemImage: model.previewPhoto == nil ? "arrow.up.left.and.arrow.down.right" : "square.grid.2x2") {
+                finishTextEntry(); model.togglePreview()
+            }
+            .disabled(model.selectedPhoto == nil)
+            .help(model.previewPhoto == nil ? "Open preview (Space)" : "Back to gallery (Space)")
+            .accessibilityIdentifier("toggle-preview")
+        }
+    }
+
+    /// Appears only when the photos on screen need an explanation or a choice of order.
+    @ViewBuilder private var contextRow: some View {
+        let smart = model.activeSequence?.smartFilters
+        let filters = smart?.summary ?? (model.searchFilters.isEmpty ? nil : model.searchFilters.summary)
+        if filters != nil || model.isSemanticSearch || model.currentImport != nil {
+            HStack(spacing: 12) {
+                if let batch = model.currentImport {
+                    Text("\(batch.label) · \(batch.previewReady.formatted()) / \(batch.photoCount.formatted()) previews").lineLimit(1)
                 }
-                if let smart = model.activeSequence?.smartFilters {
-                    Label(smart.summary, systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
-                } else if !model.searchFilters.isEmpty {
-                    Text(model.searchFilters.summary).font(.caption).foregroundStyle(.secondary)
+                if let filters {
+                    Label(filters, systemImage: smart == nil ? "line.3.horizontal.decrease" : "sparkles").lineLimit(1).help(filters)
                 }
-            }
-            Spacer(minLength: 18)
-            if model.isLoading || model.isPaging || model.isPreviewPaging || model.annotationQueue.isSaving {
-                ProgressView().controlSize(.small)
-            }
-            if let notice = model.notice {
-                Text(notice).foregroundStyle(Color(nsColor: GalleryAppearance.accent)).font(.caption).lineLimit(1)
-            }
-            if case .timelapse = model.source, !model.showingSequences {
-                Button("Back to photos", systemImage: "arrow.left") { model.closeTimelapse() }
-                    .buttonStyle(.glass)
-            } else if model.isSemanticSearch && !model.showingSequences {
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text("Result order").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                if model.isSemanticSearch {
                     Picker("Result order", selection: Binding(get: { model.searchOrder }, set: { model.setSearchOrder($0) })) {
                         ForEach(PhotoSearchOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
                     }
-                    .pickerStyle(.menu).labelsHidden().frame(width: 166)
-                    .accessibilityIdentifier("result-order")
+                    .pickerStyle(.menu).fixedSize().accessibilityIdentifier("result-order")
                 }
-            } else if let sequence = model.activeSequence, !model.showingSequences {
-                Button("Edit sequence", systemImage: "pencil") { model.openSequenceEditor(editing: sequence) }
-                    .buttonStyle(.glass).disabled(!model.workspaceWritable)
+                if model.currentImport != nil {
+                    Button("Refresh photos") {
+                        model.navigate(to: model.source, preservingSelection: true, retainingPhotos: true, filters: model.searchFilters)
+                    }
+                    Button("Import details") { model.openImports() }
+                }
             }
-            if !model.showingSequences {
-                HStack(spacing: 3) {
-                    Button { finishTextEntry(); model.stepPhoto(by: -1) } label: { Image(systemName: "chevron.left").frame(width: 28, height: 28) }
-                        .disabled(!canStepPhoto(-1)).help("Previous photo (W)").accessibilityLabel("Previous photo")
-                    Button { finishTextEntry(); model.stepPhoto(by: 1) } label: { Image(systemName: "chevron.right").frame(width: 28, height: 28) }
-                        .disabled(!canStepPhoto(1)).help("Next photo (E)").accessibilityLabel("Next photo")
-                    Button { finishTextEntry(); model.togglePreview() } label: {
-                        Image(systemName: model.previewPhoto == nil ? "arrow.up.left.and.arrow.down.right" : "square.grid.2x2")
-                            .frame(width: 28, height: 28)
-                    }.disabled(model.selectedPhoto == nil)
-                        .help(model.previewPhoto == nil ? "Open preview (Space)" : "Back to gallery (Space)")
-                        .accessibilityLabel(model.previewPhoto == nil ? "Open preview" : "Back to gallery")
-                        .accessibilityIdentifier("toggle-preview")
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
-            }
+            .font(.callout).foregroundStyle(.secondary).controlSize(.small)
+            .padding(.horizontal, LatentStyle.margin).frame(height: 34)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("gallery-context-bar")
         }
-        .padding(.horizontal, 24).frame(height: 56)
-        .accessibilityIdentifier("gallery-context-bar")
+    }
+
+    @ViewBuilder private var notice: some View {
+        if let text = model.notice {
+            NoticeCapsule(text: text).padding(.horizontal, LatentStyle.margin).padding(.bottom, 10)
+                .transition(reduceMotion ? .identity : .opacity)
+                .allowsHitTesting(false)
+        }
     }
 
     private func canStepPhoto(_ offset: Int) -> Bool {
@@ -461,60 +469,41 @@ struct LibraryView: View {
     }
 
     private var annotationBanner: some View {
-        HStack(spacing: 10) {
-            if model.annotationQueue.isSaving { ProgressView().controlSize(.small) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.annotationQueue.errorMessage
-                     ?? "Saving edits for \(model.annotationQueue.pendingCount.formatted()) photos…")
-                if model.annotationQueue.hasUndurableEdits {
-                    Text("Some edits are only in memory. Keep Latent open until saving succeeds.").foregroundStyle(.orange)
-                }
-            }.font(.callout).textSelection(.enabled)
-            Spacer()
+        MessageBar(text: model.annotationQueue.errorMessage
+                       ?? "Saving edits for \(model.annotationQueue.pendingCount.formatted()) photos…",
+                   detail: model.annotationQueue.hasUndurableEdits
+                       ? "Some edits are only in memory. Keep Latent open until saving succeeds." : nil,
+                   isBusy: model.annotationQueue.isSaving) {
             if model.annotationQueue.errorMessage != nil {
                 Button("Retry saving") { model.retryAnnotations() }
                     .disabled(model.annotationQueue.isSaving || !model.service.isConnected)
                 Button("Discard pending edits…") { discardingAnnotations = true }
                     .disabled(!model.annotationQueue.canDiscard)
             }
-        }
-        .padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 24).padding(.top, 12)
+        }.padding(.horizontal, LatentStyle.margin).padding(.vertical, 6)
     }
 
     private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-            Text(message).font(.callout).textSelection(.enabled)
-            Spacer()
+        MessageBar(text: message) {
             Button("Retry") { model.refresh() }
-            Button { model.errorMessage = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain).accessibilityLabel("Dismiss error")
-        }
-        .padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 24).padding(.top, 12)
+            Button { model.errorMessage = nil } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
+                .buttonStyle(IconButtonStyle()).foregroundStyle(.secondary).accessibilityLabel("Dismiss error")
+        }.padding(.horizontal, LatentStyle.margin).padding(.vertical, 6)
     }
 
     private var serviceBanner: some View {
-        HStack(spacing: 10) {
-            if model.service.isConnecting { ProgressView().controlSize(.small) }
-            Text(model.service.state.message).font(.callout).textSelection(.enabled)
-            Spacer()
+        MessageBar(text: model.service.state.message, isBusy: model.service.isConnecting) {
             if !model.pendingSequenceDrafts.isEmpty {
                 Menu("Resume draft") {
                     ForEach(model.pendingSequenceDrafts) { draft in
                         Button(draft.name.isEmpty ? "Untitled sequence" : draft.name) { model.sequenceEditor = draft }
                     }
-                }
+                }.fixedSize()
             }
             Button("Retry connection") { model.refresh() }
                 .disabled(model.service.isConnecting)
-        }
-        .padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 24).padding(.top, 12)
+        }.padding(.horizontal, LatentStyle.margin).padding(.vertical, 6)
     }
-
-
 }
 
 private struct SequenceEditor: View {
@@ -545,7 +534,7 @@ private struct SequenceEditor: View {
                     }.disabled(draft.isSaving || draft.confirmed != nil)
                 }
             }
-            if let error = draft.errorMessage { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = draft.errorMessage { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             Text("Closing keeps this draft while Latent is open.").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Discard draft…") { discarding = true }.disabled(draft.isSaving)

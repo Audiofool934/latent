@@ -66,21 +66,12 @@ extension LibraryModel {
 
 struct TimelapseView: View {
     @Bindable var model: LibraryModel
-    @Environment(\.dismiss) private var dismiss
     private var confirmed: [TimelapseGroup] { model.timelapseGroups.filter(\.confirmed) }
     private var candidates: [TimelapseGroup] { model.timelapseGroups.filter { !$0.confirmed } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Time-lapse organizer", systemImage: "square.stack.3d.up").font(.title2.bold())
-                    Text("Optional add-on · Keep interval shoots together.").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            SheetConnectionBanner(model: model)
+        SheetFrame(model: model, title: "Time-lapses", subtitle: "Keep interval shoots together.",
+                   size: CGSize(width: 760, height: 680)) {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Collapse time-lapse groups in Timeline", isOn: Binding(
                     get: { model.collapseTimelapses }, set: { model.setCollapseTimelapses($0) }
@@ -90,7 +81,7 @@ struct TimelapseView: View {
                 Text("One representative photo per group. Open a group to browse every frame. Search, Starred and saved sequences keep their individual photos.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(14).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            .card()
             HStack {
                 Text("\(confirmed.count) groups · \(confirmed.reduce(0) { $0 + $1.photoCount }.formatted()) photos")
                     .font(.headline)
@@ -104,14 +95,18 @@ struct TimelapseView: View {
                     .disabled(!model.workspaceWritable || model.timelapseBusy)
             }
             if let error = model.timelapseError {
-                Text(error).foregroundStyle(.orange).font(.callout).textSelection(.enabled)
+                MessageBar(text: error) { EmptyView() }
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if model.timelapseGroups.isEmpty && !model.timelapseBusy {
-                        ContentUnavailableView("No groups yet", systemImage: "square.stack.3d.up",
-                            description: Text("Find candidates using local capture times and camera metadata, then choose which shoots to group."))
-                    }
+            if model.timelapseGroups.isEmpty {
+                if model.timelapseBusy {
+                    ProgressView("Loading groups…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView("No groups yet", systemImage: "timelapse",
+                        description: Text("Find candidates using local capture times and camera metadata, then choose which shoots to group."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else { ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if !confirmed.isEmpty {
                         ForEach(confirmed) { group in
                             groupRow(group).id("confirmed-\(group.id)-\(group.revision)")
@@ -125,13 +120,11 @@ struct TimelapseView: View {
                             groupRow(group).id("candidate-\(group.id)-\(group.revision)")
                         }
                     }
-                }.padding(.trailing, 8)
-            }
+                }
+            } }
             Text("Grouping preserves originals, ratings and search indexes. Ungroup returns a shoot to individual photos. Finding candidates reads local metadata only.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(24).frame(width: 760, height: 670)
-        .preferredColorScheme(.dark)
         .task(id: model.service.isConnected) { if model.service.isConnected { await model.loadTimelapses() } }
     }
 
@@ -139,7 +132,7 @@ struct TimelapseView: View {
         HStack(alignment: .top, spacing: 14) {
             if let cover = group.cover, let url = try? model.client.mediaURL(cover.contactUrl) {
                 PipelineImageView(url: url, maximumPixelSize: 256, contentMode: .fit) {
-                    Rectangle().fill(.white.opacity(0.04))
+                    Rectangle().fill(LatentStyle.fill)
                 }.frame(width: 112, height: 78)
             } else {
                 Image(systemName: "photo").frame(width: 112, height: 78).foregroundStyle(.secondary)
@@ -155,7 +148,7 @@ struct TimelapseView: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Text("\(group.firstFile) - \(group.lastFile)").font(.caption).foregroundStyle(.tertiary)
                 if group.availableCount != group.photoCount {
-                    Text("\(group.availableCount) currently available").font(.caption).foregroundStyle(.orange)
+                    Text("\(group.availableCount) currently available").font(.caption).foregroundStyle(LatentStyle.warning)
                 }
                 if !group.confirmed, !group.warnings.isEmpty {
                     Text(group.warnings.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
@@ -171,6 +164,6 @@ struct TimelapseView: View {
                     || (!group.confirmed && group.availableCount != group.photoCount))
             }
         }
-        .padding(12).background(.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+        .card(padding: 12)
     }
 }

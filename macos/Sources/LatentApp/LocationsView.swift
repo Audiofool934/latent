@@ -68,28 +68,16 @@ struct LocationsView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Locations").font(.title2.bold())
-                    Text("Connected photo folders and output destinations.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            SheetConnectionBanner(model: model)
-            if let error = model.locationsError {
-                Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-            }
+        SheetFrame(model: model, title: "Locations", subtitle: "Connected photo folders and output destinations.",
+                   size: CGSize(width: 760, height: 700)) {
+            if let error = model.locationsError { MessageBar(text: error) { EmptyView() } }
             if let notice = model.locationsNotice {
-                Text(notice).font(.callout).foregroundStyle(.green)
+                Text(notice).font(.callout).foregroundStyle(LatentStyle.success)
             }
             if let locations = model.locations {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        inputSection(locations)
-                        Divider()
+                    VStack(alignment: .leading, spacing: 14) {
+                        inputSection(locations).card()
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Finished photos").font(.headline)
                             folderPath(locations.output?.path ?? "Choose an output folder")
@@ -98,9 +86,8 @@ struct LocationsView: View {
                             Text("When input and output overlap, Latent uses a protected _Latent Edits folder where needed. Outputs are excluded from imports.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Button("Choose output folder…") { model.chooseLocation(action: "set_output") }
-                                .buttonStyle(.glass)
-                        }.disabled(locationChangesDisabled)
-                        Divider()
+                                .buttonStyle(.bordered)
+                        }.disabled(locationChangesDisabled).card()
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Sequence links").font(.headline)
                             folderPath(locations.sequenceFolder.map { $0.path + "/sequences" } ?? "Choose where to keep sequence folders")
@@ -110,18 +97,16 @@ struct LocationsView: View {
                                 Button("Choose parent folder…") { model.chooseLocation(action: "set_sequence_folder") }
                                 Button("Update sequence links") { model.changeLocation(route: "/sequence-links") }
                                     .disabled(locations.sequenceFolder == nil)
-                            }.buttonStyle(.glass)
+                            }.buttonStyle(.bordered)
                             Text("Update after organizing sequences. Photos are not duplicated.")
                                 .font(.caption).foregroundStyle(.secondary)
-                        }.disabled(locationChangesDisabled)
-                    }.padding(.trailing, 4)
+                        }.disabled(locationChangesDisabled).card()
+                    }
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(26).frame(width: 720, height: 690)
-        .preferredColorScheme(.dark)
         .task { await model.monitorLocations() }
     }
 
@@ -153,14 +138,14 @@ struct LocationsView: View {
                 }
                 Button(source.folder == nil ? "Connect archive folder…" : "Reconnect folder…") {
                     model.chooseLocation(action: "reconnect_source", sourceID: source.id)
-                }.buttonStyle(.glass).disabled(locationChangesDisabled)
+                }.buttonStyle(.bordered).disabled(locationChangesDisabled)
             }
             Text("Add photo folders and build local previews in Imports. Existing previews are reused.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(model.importActive ? "View active import…" : "Open Imports…") {
                 model.importsAfterLocations = true
                 dismiss()
-            }.buttonStyle(.glass).disabled(!model.service.isConnected)
+            }.buttonStyle(.bordered).disabled(!model.service.isConnected)
         }
     }
 }

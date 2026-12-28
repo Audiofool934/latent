@@ -27,7 +27,7 @@ struct PhotoReviewBar: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(single ? (photo?.name ?? "Select a photo") : "\(selection.count) photos selected")
                     .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                Text(summary).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: compact ? 132 : 158, alignment: .leading)
             .accessibilityIdentifier("review-photo-summary")
@@ -35,10 +35,11 @@ struct PhotoReviewBar: View {
             HStack(spacing: 0) {
                 ForEach(1...5, id: \.self) { value in
                     icon("Rate selection \(value) stars", symbol: value <= (rating ?? 0) ? "star.fill" : "star",
-                         color: value <= (rating ?? 0) ? .orange : .secondary, width: 23) { model.rateSelection(value) }
+                         color: value <= (rating ?? 0) ? LatentStyle.rating : .secondary, width: 23) { model.rateSelection(value) }
                         .disabled(!editable)
                 }
-                icon("Clear rating", symbol: "xmark", width: 23) { model.rateSelection(0) }.disabled(!editable)
+                icon("Clear rating", symbol: "xmark", size: 10, width: 23) { model.rateSelection(0) }
+                    .disabled(!editable || rating == 0).opacity(rating == 0 ? 0 : 1).accessibilityHidden(rating == 0)
             }
             HStack(spacing: 0) {
                 icon("Pick selection", symbol: "flag.fill", color: flag == .pick ? .green : .secondary, width: 27) {
@@ -48,7 +49,7 @@ struct PhotoReviewBar: View {
                     model.flagSelection(.reject)
                 }.help("Reject (R); clears a Pick first")
                 icon("Clear selection flag", symbol: "minus.circle", width: 27) { model.flagSelection(.unmarked) }
-                    .disabled(flag == .unmarked)
+                    .disabled(flag == .unmarked).opacity(flag == .unmarked ? 0 : 1).accessibilityHidden(flag == .unmarked)
             }.disabled(!editable)
             separator
             if compact {
@@ -59,8 +60,8 @@ struct PhotoReviewBar: View {
             } else {
                 HStack(spacing: 4) {
                     captionField
-                    icon("Save caption", symbol: "checkmark.circle", width: 24) { saveCaption() }
-                        .disabled(!single || !editable || caption == (photo?.caption ?? ""))
+                    icon("Save caption", symbol: "checkmark.circle.fill", color: .accentColor, width: 24) { saveCaption() }
+                        .disabled(!captionChanged).opacity(captionChanged ? 1 : 0).accessibilityHidden(!captionChanged)
                 }.frame(minWidth: 90, maxWidth: .infinity)
             }
             Spacer(minLength: 0)
@@ -77,8 +78,8 @@ struct PhotoReviewBar: View {
                 SequenceAddMenu(model: model, folderID: nil)
                 if !model.sequences.isEmpty { Divider() }
                 Button("New sequence…") { model.openSequenceEditorForSelection() }
-            } label: { Image(systemName: "rectangle.stack.badge.plus").frame(width: 30, height: 30) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { Image(systemName: "rectangle.stack.badge.plus").foregroundStyle(.secondary).frame(width: 30, height: 30) }
+                .menuStyle(.button).buttonStyle(IconButtonStyle()).menuIndicator(.hidden).fixedSize()
                 .help("Add to sequence").accessibilityLabel("Add to sequence")
                 .accessibilityIdentifier("add-to-sequence").disabled(!editable || model.isSaving)
             Menu {
@@ -102,8 +103,8 @@ struct PhotoReviewBar: View {
                 Divider()
                 Button("Move selected photos to Trash…", role: .destructive) { model.requestTrashSelection() }
                     .disabled(!model.canTrashSelection)
-            } label: { Image(systemName: "ellipsis").frame(width: 30, height: 30) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 30, height: 30) }
+                .menuStyle(.button).buttonStyle(IconButtonStyle()).menuIndicator(.hidden).fixedSize()
                 .help("Photo actions").accessibilityLabel("Photo actions")
             separator
             icon("Photo info", symbol: model.showingPhotoInfo ? "info.circle.fill" : "info.circle",
@@ -125,6 +126,8 @@ struct PhotoReviewBar: View {
         .onChange(of: compact) { _, compact in if !compact { model.showingPhotoCaption = false } }
         .accessibilityElement(children: .contain).accessibilityIdentifier("photo-review-bar")
     }
+
+    private var captionChanged: Bool { single && editable && caption != (photo?.caption ?? "") }
 
     private var summary: String {
         guard single, let photo else {
@@ -156,12 +159,12 @@ struct PhotoReviewBar: View {
     private var separator: some View { Divider().frame(height: 23) }
 
     private func icon(_ label: String, symbol: String, color: Color = .secondary,
-                      width: CGFloat = 30, action: @escaping () -> Void) -> some View {
+                      size: CGFloat = 14, width: CGFloat = 30, action: @escaping () -> Void) -> some View {
         Button {
             NSApp.keyWindow?.makeFirstResponder(nil)
             action()
-        } label: { Image(systemName: symbol).foregroundStyle(color).frame(width: width, height: 30) }
-            .buttonStyle(.plain).contentShape(Rectangle()).help(label).accessibilityLabel(label)
+        } label: { Image(systemName: symbol).font(.system(size: size)).foregroundStyle(color).frame(width: width, height: 30) }
+            .buttonStyle(IconButtonStyle()).help(label).accessibilityLabel(label)
     }
 }
 
@@ -183,7 +186,7 @@ struct PhotoCaptionCard: View {
             HStack {
                 Text("Return to save").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Save") { save() }.buttonStyle(.glass)
+                Button("Save") { save() }.buttonStyle(.bordered)
                     .disabled(!model.workspaceWritable)
             }
         }
@@ -252,9 +255,9 @@ struct PhotoInfoCard: View {
                 Text(PhotoFormatting.bytes(photos.reduce(0) { $0 + $1.sizeBytes }))
             }.font(.system(size: 11)).foregroundStyle(.secondary)
             HStack {
-                Text("Image size").font(.system(size: 10)).foregroundStyle(.secondary)
+                Text("Image size").font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
-                Text(shared { $0.exif?.dimensions }).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(shared { $0.exif?.dimensions }).font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
         .padding(18).frame(width: 312, height: 358)
@@ -278,7 +281,7 @@ struct PhotoInfoCard: View {
 
     private func exposure(_ label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
             Text(value).font(.system(size: 13, weight: .medium)).lineLimit(1).textSelection(.enabled)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -187,30 +187,19 @@ struct ImportsView: View {
     @State private var confirmingKeyRemoval = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.importTab == "imports" ? "Imports" : "AI Search").font(.title2.bold())
-                    Text(model.importTab == "imports"
-                         ? "Build local previews and archive your originals."
-                         : "Choose a search engine, then review before generating photo embeddings.")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            SheetConnectionBanner(model: model)
+        SheetFrame(model: model, title: model.importTab == "imports" ? "Imports" : "AI Search",
+                   subtitle: model.importTab == "imports"
+                       ? "Build local previews and archive your originals."
+                       : "Choose a search engine, then review before generating photo embeddings.",
+                   size: CGSize(width: 840, height: 720)) {
             Picker("Workflow", selection: $model.importTab) {
                 Text("Imports").tag("imports")
                 Text("AI Search").tag("embeddings")
-            }.pickerStyle(.segmented)
-            if let error = model.workflowError {
-                Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
-            }
+            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        } content: {
+            if let error = model.workflowError { MessageBar(text: error) { EmptyView() } }
             if model.importTab == "imports" { imports } else { embeddings }
         }
-        .padding(26).frame(width: 840, height: 730)
-        .preferredColorScheme(.dark)
         .task { await model.refreshImports() }
         .sheet(item: $archiveReview) { batch in archiveConfirmation(batch) }
         .sheet(item: $model.embeddingReview) { run in EmbeddingConfirmation(model: model, run: run) }
@@ -232,7 +221,7 @@ struct ImportsView: View {
                 }
                 Spacer()
                 Button("Add folders…") { model.chooseImportFolders() }
-                    .buttonStyle(.glassProminent).disabled(!model.workflowWritable || model.importActive)
+                    .buttonStyle(.borderedProminent).disabled(!model.workflowWritable || model.importActive)
             }
             if model.photoImports.isEmpty {
                 ContentUnavailableView("Ready for your next shoot", systemImage: "camera.on.rectangle",
@@ -244,7 +233,7 @@ struct ImportsView: View {
                         ForEach(model.photoImports) { batch in
                             if batch.scanning || batch.scanFailed { scanCard(batch) } else { importCard(batch) }
                         }
-                    }.padding(.trailing, 4)
+                    }
                 }
             }
             Text("Existing previews are reused. Originals stay in place. AI Search runs only after you review and confirm it.")
@@ -264,7 +253,7 @@ struct ImportsView: View {
                     }
                 }
                 Spacer()
-                Text(batch.label).font(.caption).foregroundStyle(batch.scanFailed ? .orange : .secondary)
+                Text(batch.label).font(.caption).foregroundStyle(batch.scanFailed ? LatentStyle.warning : .secondary)
             }
             ForEach(batch.sources, id: \.id) { source in
                 Text(source.folder.path).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -281,7 +270,7 @@ struct ImportsView: View {
                      : "Cloud and network folders can take a while to list. You can close Imports while the scan continues.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let error = batch.error { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = batch.error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             HStack {
                 if batch.scanning {
                     Button("Cancel scan") { model.importAction(batch, action: "cancel") }
@@ -290,11 +279,9 @@ struct ImportsView: View {
                     Button("Remove") { model.importAction(batch, action: "remove") }
                 }
                 Spacer()
-            }.buttonStyle(.glass).disabled(!model.workflowWritable)
+            }.buttonStyle(.bordered).disabled(!model.workflowWritable)
         }
-        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.08)))
+        .card()
     }
 
     private func importCard(_ batch: PhotoImport) -> some View {
@@ -306,7 +293,7 @@ struct ImportsView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(batch.label).font(.caption).foregroundStyle(batch.status == "archived" ? .green : .secondary)
+                Text(batch.label).font(.caption).foregroundStyle(batch.status == "archived" ? LatentStyle.success : .secondary)
             }
             ForEach(batch.sources, id: \.id) { source in
                 Text(source.folder.path).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -338,7 +325,7 @@ struct ImportsView: View {
             if !batch.currentPath.isEmpty {
                 Text(batch.currentPath).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            if let error = batch.error { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = batch.error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             if batch.previewFailed > 0 {
                 DisclosureGroup("\(batch.previewFailed) previews need attention") {
                     ForEach(Array(batch.failures.enumerated()), id: \.offset) { _, failure in
@@ -350,7 +337,7 @@ struct ImportsView: View {
                 if batch.active {
                     Button("Pause") { model.importAction(batch, action: "pause") }
                 } else if batch.status == "prepared" {
-                    Button("Build previews") { model.importAction(batch, action: "start") }.buttonStyle(.glassProminent)
+                    Button("Build previews") { model.importAction(batch, action: "start") }.buttonStyle(.borderedProminent)
                         .disabled(model.importActive)
                 } else if ["paused", "interrupted", "waiting_for_cloud"].contains(batch.status)
                     || (batch.status == "needs_attention" && batch.phase == "archive") {
@@ -366,7 +353,7 @@ struct ImportsView: View {
                 Spacer()
                 Button("Review AI search…") { model.reviewEmbeddings(scope: "import", importID: batch.id) }
                     .disabled(batch.previewReady == 0 || model.embeddingActive)
-            }.buttonStyle(.glass).disabled(!model.workflowWritable)
+            }.buttonStyle(.bordered).disabled(!model.workflowWritable)
             Divider()
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -385,15 +372,13 @@ struct ImportsView: View {
                 if batch.status != "archived", batch.destination != nil, batch.phase == "preview", batch.previewsFinished {
                     Button("Review archive…") { archiveReview = batch }.disabled(model.importActive)
                 }
-            }.buttonStyle(.glass).disabled(!model.workflowWritable)
+            }.buttonStyle(.bordered).disabled(!model.workflowWritable)
             if batch.status == "archived" {
                 Text("Verified copies: \(bytes(batch.archivedBytes)). Source files remain in their original folders.")
-                    .font(.caption).foregroundStyle(.green)
+                    .font(.caption).foregroundStyle(LatentStyle.success)
             }
         }
-        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.08)))
+        .card()
     }
 
     private func archiveConfirmation(_ batch: PhotoImport) -> some View {
@@ -404,7 +389,7 @@ struct ImportsView: View {
             Text("Photos are organized by capture date, then camera folder. Sidecars follow their originals. Existing files are preserved and different versions receive a new name.")
                 .foregroundStyle(.secondary)
             if batch.undated > 0 {
-                Text("\(batch.undated) photos have no capture date and will go into Undated.").foregroundStyle(.orange)
+                Text("\(batch.undated) photos have no capture date and will go into Undated.").foregroundStyle(LatentStyle.warning)
             }
             Text(batch.destination?.cloud == nil
                  ? "Each disk copy is verified by checksum. Keep the source connected until the batch finishes."
@@ -415,7 +400,7 @@ struct ImportsView: View {
                 Button("Cancel") { archiveReview = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Copy & verify") { model.importAction(batch, action: "archive"); archiveReview = nil }
-                    .buttonStyle(.glassProminent).disabled(!model.workflowWritable || model.importActive)
+                    .buttonStyle(.borderedProminent).disabled(!model.workflowWritable || model.importActive)
             }
         }.padding(28).frame(width: 580)
     }
@@ -437,8 +422,7 @@ struct ImportsView: View {
                 Text("This Latent service does not offer a choice of search engine. Quit and reopen Latent to update it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+        }.card()
     }
 
     private func engineRow(_ engine: SearchEngine, switchable: Bool) -> some View {
@@ -450,7 +434,7 @@ struct ImportsView: View {
                 if engine.active {
                     Text("In use").font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(.green.opacity(0.2), in: Capsule())
+                        .background(LatentStyle.selection, in: Capsule())
                 }
                 Spacer()
                 Text(engine.coverage).font(.caption).foregroundStyle(.secondary)
@@ -460,7 +444,7 @@ struct ImportsView: View {
                  : "Sends small previews and search text to Google. Charged per photo.")
                 .font(.caption).foregroundStyle(.secondary)
             if let problem = engine.availability {
-                Text(problem).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                Text(problem).font(.caption).foregroundStyle(LatentStyle.warning).textSelection(.enabled)
             }
             if engine.key == "gemini" {
                 geminiKeyControls(engine)
@@ -468,7 +452,7 @@ struct ImportsView: View {
                 if let runtime = engine.runtime {
                     Text("Model: \(runtime.label)").font(.caption).foregroundStyle(.secondary)
                     if let error = runtime.error {
-                        Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                        Text(error).font(.caption).foregroundStyle(LatentStyle.warning).textSelection(.enabled)
                     }
                 }
             }
@@ -479,13 +463,13 @@ struct ImportsView: View {
                 HStack(spacing: 6) {
                     if validation.status == "running" { ProgressView().controlSize(.mini) }
                     Text(validation.label).font(.caption)
-                        .foregroundStyle(validation.status == "passed" ? Color.secondary : Color.orange)
+                        .foregroundStyle(validation.status == "passed" ? Color.secondary : LatentStyle.warning)
                 }
                 ForEach(validation.failedChecks) { check in
-                    Text(check.detail).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    Text(check.detail).font(.caption).foregroundStyle(LatentStyle.warning).textSelection(.enabled)
                 }
                 if let error = validation.error {
-                    Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    Text(error).font(.caption).foregroundStyle(LatentStyle.warning).textSelection(.enabled)
                 }
             }
             if engine.requiresValidation || (switchable && !engine.active) {
@@ -499,7 +483,7 @@ struct ImportsView: View {
                     }
                     if switchable && !engine.active {
                         Button("Use for search") { model.activateEngine(engine) }
-                            .buttonStyle(.glassProminent)
+                            .buttonStyle(.borderedProminent)
                             .help(engine.coverage)
                             .disabled(!model.workflowWritable || !engine.canActivate)
                         if engine.canActivate, engine.index.indexedAssets < engine.index.totalAssets {
@@ -549,13 +533,12 @@ struct ImportsView: View {
                         Text("Selected photos (\(model.selectedPhotos.count))").tag("selected")
                     }
                     Button("Review…") { model.reviewEmbeddings(scope: embeddingScope, backend: reviewEngine?.key) }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.borderedProminent)
                         .disabled(!model.workflowWritable || model.embeddingActive || (embeddingScope == "selected" && model.selectedPhotos.isEmpty))
                 }
                 Text("Existing embeddings are reused. Imports never start this step automatically.")
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+            }.card()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(model.embeddingRuns) { run in
@@ -571,7 +554,7 @@ struct ImportsView: View {
                             if run.status == "running" {
                                 ProgressView(value: Double(run.succeeded), total: Double(max(1, run.toGenerate)))
                             }
-                            if let error = run.error { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+                            if let error = run.error { Text(error).font(.caption).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
                             if run.status == "running" {
                                 Button(run.isLocal ? "Pause after current photo" : "Pause after current request") {
                                     model.embeddingAction(run, action: "pause")
@@ -582,8 +565,7 @@ struct ImportsView: View {
                                     model.workflowError = nil; model.embeddingReview = run
                                 }.disabled(!model.workflowWritable || model.embeddingActive)
                             }
-                        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+                        }.card()
                     }
                 }
             }
@@ -610,13 +592,13 @@ struct GeminiKeySheet: View {
                 .onSubmit(save)
             Link("Get a key in Google AI Studio", destination: URL(string: "https://aistudio.google.com/apikey")!)
                 .font(.callout)
-            if let error { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             HStack {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
                 Button("Save") { save() }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
             }
@@ -672,14 +654,14 @@ private struct EmbeddingConfirmation: View {
                  ? "Only the photos in this reviewed selection are included. Small previews are encoded on this Mac and nothing is uploaded. The model uses about 1.5 GB of memory while it is loaded; the time estimate is from an M2 Pro."
                  : "Only the photos in this reviewed selection are included. Small previews are sent to Gemini (\(run.model)); original files stay where they are. Actual API charges may vary, including retries.")
                 .font(.callout).foregroundStyle(.secondary)
-            if let error = model.workflowError { Text(error).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
+            if let error = model.workflowError { Text(error).font(.callout).foregroundStyle(LatentStyle.warning).textSelection(.enabled) }
             HStack {
                 Button("Not now") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if model.workflowBusy { ProgressView().controlSize(.small) }
                 Button(run.remaining == 0 ? "Finish" : "Generate \(run.remaining.formatted()) \(run.remaining == 1 ? "photo" : "photos")") {
                     model.embeddingAction(run, action: run.status == "prepared" ? "start" : "resume")
-                }.buttonStyle(.glassProminent).disabled(!model.workflowWritable || model.embeddingActive)
+                }.buttonStyle(.borderedProminent).disabled(!model.workflowWritable || model.embeddingActive)
             }
         }.padding(28).frame(width: 580)
     }
